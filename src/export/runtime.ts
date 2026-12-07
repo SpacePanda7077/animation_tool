@@ -49,6 +49,77 @@ export function frameAtTime(anim: ExportAnimation, seconds: number): number {
     return anim.loop ? f % anim.end : Math.min(f, anim.end);
 }
 
+// ---------------------------------------------------------------------------
+// Smooth bend: a mesh follows one curve through its bones instead of folding at the joints
+// ---------------------------------------------------------------------------
+
+type Point = { x: number; y: number };
+
+/**
+ * A point on the bend curve. `joints` = the pivot of every bone in the chain, then the tip of the last one.
+ * The curve starts and ends exactly there, and every middle joint pulls on it (quadratic B-spline).
+ * `u` runs from 0 to joints.length - 2. Also returns the direction of the curve.
+ */
+export function curveFrame(joints: Point[], u: number) {
+    const pieces = joints.length - 2;
+    const i = Math.max(0, Math.min(pieces - 1, Math.floor(u)));
+    const t = Math.max(0, Math.min(1, u - i));
+    const mid = (a: Point, b: Point) => ({
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+    });
+    const a = i === 0 ? joints[0] : mid(joints[i], joints[i + 1]);
+    const c = joints[i + 1];
+    const b =
+        i === pieces - 1 ? joints[i + 2] : mid(joints[i + 1], joints[i + 2]);
+    const s = 1 - t;
+    return {
+        x: s * s * a.x + 2 * s * t * c.x + t * t * b.x,
+        y: s * s * a.y + 2 * s * t * c.y + t * t * b.y,
+        angle: Math.atan2(
+            s * (c.y - a.y) + t * (b.y - c.y),
+            s * (c.x - a.x) + t * (b.x - c.x),
+        ),
+    };
+}
+
+/** a point as seen from the setup curve: where along it (u), and how far ahead (x) and to the side (y) */
+export type CurveBind = { u: number; x: number; y: number };
+
+export function bindToCurve(joints: Point[], p: Point): CurveBind {
+    const end = joints.length - 2;
+    const away = (u: number) => {
+        const f = curveFrame(joints, u);
+        return Math.hypot(p.x - f.x, p.y - f.y);
+    };
+    let u = 0;
+    let step = end / (end * 64);
+    for (let k = 1; k <= end * 64; k++) if (away(k * step) < away(u)) u = k * step;
+    // close in on the nearest spot
+    for (let k = 0; k < 20; k++) {
+        step /= 2;
+        for (const next of [u - step, u + step])
+            if (next >= 0 && next <= end && away(next) < away(u)) u = next;
+    }
+    const f = curveFrame(joints, u);
+    const dx = p.x - f.x;
+    const dy = p.y - f.y;
+    const c = Math.cos(f.angle);
+    const s = Math.sin(f.angle);
+    return { u, x: dx * c + dy * s, y: -dx * s + dy * c };
+}
+
+/** where a bound point is now, on the posed curve */
+export function followCurve(joints: Point[], bind: CurveBind): Point {
+    const f = curveFrame(joints, bind.u);
+    const c = Math.cos(f.angle);
+    const s = Math.sin(f.angle);
+    return { x: f.x + bind.x * c - bind.y * s, y: f.y + bind.x * s + bind.y * c };
+}
+
+/** where each vertex sits on its setup curve never changes, so it is worked out once per part */
+const curveBinds = new WeakMap<object, CurveBind[]>();
+
 export type SolvedBone = {
     /** world position of the bone's pivot */
     x: number;
@@ -209,6 +280,43 @@ export function solve(
         }
         const bmcos = Math.cos(bindMrot);
         const bmsin = Math.sin(bindMrot);
+
+        // smooth bend: the whole mesh follows one curve through these bones
+        if (
+            p.curve &&
+            p.curve.length >= 2 &&
+            p.curve.every((n) => bones[n] && bindBones[n])
+        ) {
+            const joints = (set: Record<string, SolvedBone>) => {
+                const chain = p.curve!.map((n) => set[n]);
+                const last = chain[chain.length - 1];
+                return [...chain, { x: last.tipX, y: last.tipY }];
+            };
+            const posed = joints(bones);
+            let binds = curveBinds.get(p);
+            if (!binds) {
+                const setup = joints(bindBones);
+                binds = p.vertices.map((v) =>
+                    bindToCurve(setup, {
+                        x: bindMx + v.x * bmcos - v.y * bmsin,
+                        y: bindMy + v.x * bmsin + v.y * bmcos,
+                    }),
+                );
+                curveBinds.set(p, binds);
+            }
+            return {
+                ...base,
+                x: mx,
+                y: my,
+                rotation: mrot,
+                vertices: p.vertices.map((v, i) => ({
+                    ...followCurve(posed, binds![i]),
+                    u: v.u,
+                    v: v.v,
+                })),
+                indices: p.indices,
+            };
+        }
 
         const skinned: SolvedVertex[] = p.vertices.map((v) => {
             // vertex world position at bind

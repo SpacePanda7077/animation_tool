@@ -1,4 +1,4 @@
-import { Scene, Math as PMath, GameObjects } from "phaser";
+import { Scene, Math as PMath, GameObjects, Geom } from "phaser";
 import { rect_config } from "../configuration";
 import type { Grid } from "../../grid";
 import type { Bone, BoneAttachment } from "./Bone";
@@ -18,6 +18,8 @@ export type RectState = {
     pivotX: number;
     pivotY: number;
     color: number;
+    /** locked against clicks on the canvas */
+    noPick?: boolean;
 };
 
 type Mode = "scale" | "rotate";
@@ -81,6 +83,10 @@ export class Rect implements BoneAttachment {
 
     /** hidden rects are not drawn and can't be selected */
     hidden = false;
+    /** locked: clicks and box select on the canvas go through it (the layers list can still select it) */
+    noPick = false;
+    /** handles sit above every picture (and below the bones), so another picture can't cover them */
+    private static readonly HANDLE_DEPTH = 90000;
     /** false = removed from the scene (e.g. undo of a create), kept around so redo can bring it back */
     alive = true;
     /** never changes (used as React key / drag identity), unlike `name` */
@@ -149,6 +155,10 @@ export class Rect implements BoneAttachment {
                 target.startMove(p);
             });
         Rect.instances.add(this);
+        const input = this.rect.input;
+        if (input)
+            input.hitAreaCallback = (area: Geom.Rectangle, x: number, y: number) =>
+                !this.noPick && this.hits(area, x, y);
 
         this.pivotIndicator = this.scene.add
             .circle(0, 0, 4, 0xfff000)
@@ -184,6 +194,17 @@ export class Rect implements BoneAttachment {
                 if (!over.some((o) => mine.includes(o))) this.deselect();
             },
         );
+    }
+
+    /** can a click at (x, y), in the rectangle's own unscaled space, pick this? Pictures override it. */
+    protected hits(area: Geom.Rectangle, x: number, y: number): boolean {
+        return Geom.Rectangle.Contains(area, x, y);
+    }
+
+    setNoPick(on: boolean) {
+        this.noPick = on;
+        if (on) this.deselect();
+        this.onChange?.(this);
     }
 
     private startMove(p: Phaser.Input.Pointer) {
@@ -426,6 +447,7 @@ export class Rect implements BoneAttachment {
             pivotX: this.pivotNorm.x,
             pivotY: this.pivotNorm.y,
             color: this.rect.fillColor,
+            noPick: this.noPick,
         };
     }
 
@@ -439,6 +461,7 @@ export class Rect implements BoneAttachment {
             .setFillStyle(s.color);
         this.pivotNorm.set(s.pivotX, s.pivotY);
         this.hidden = s.hidden;
+        this.noPick = s.noPick ?? false;
         this.rect.setVisible(this.alive && !s.hidden);
         if (s.hidden) this.deselect();
         this.updateHandles();
@@ -480,6 +503,16 @@ export class Rect implements BoneAttachment {
 
     select() {
         if (this.mode === null) this.handleClicks();
+        else {
+            this.deselectOthers();
+            this.onSelect?.(true);
+        }
+    }
+
+    /** only one rect has handles at a time */
+    private deselectOthers() {
+        for (const o of Rect.instances)
+            if (o !== this && o.mode !== null) o.deselect();
     }
 
     /** move the rect's center */
@@ -534,9 +567,10 @@ export class Rect implements BoneAttachment {
     /** layer depth (used by the layers list); handles stay just above their own layer */
     setLayer(depth: number) {
         this.rect.setDepth(depth);
-        this.scaleIndicators.forEach((o) => o.setDepth(depth + 5));
-        this.rotateIndicators.forEach((o) => o.setDepth(depth + 5));
-        this.pivotIndicator.setDepth(depth + 6);
+        const top = Rect.HANDLE_DEPTH;
+        this.scaleIndicators.forEach((o) => o.setDepth(top));
+        this.rotateIndicators.forEach((o) => o.setDepth(top));
+        this.pivotIndicator.setDepth(top + 1);
     }
 
     // ---------- interaction ----------
@@ -544,6 +578,7 @@ export class Rect implements BoneAttachment {
     handleClicks() {
         if (this.hidden || !this.alive) return;
         if (Rect.group.size) Rect.setGroup([]); // picking one rect leaves the group
+        this.deselectOthers();
         this.clicks++;
         const click = this.clicks % 2;
         this.click = click;

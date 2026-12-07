@@ -39,17 +39,14 @@ export class Sprite extends Rect {
         this.image = scene.add.image(config.x, config.y, config.texture);
         this.syncImage();
 
-        // pixel-perfect picking: only the visible part of the picture can be clicked
-        const input = this.rect.input;
-        if (input) {
-            input.hitAreaCallback = (
-                area: Geom.Rectangle,
-                x: number,
-                y: number,
-            ) =>
-                Geom.Rectangle.Contains(area, x, y) &&
-                (!Sprite.pixelPicking || this.opaqueAt(x, y));
-        }
+    }
+
+    /** pixel-perfect picking: only the visible part of the picture can be clicked */
+    protected hits(area: Geom.Rectangle, x: number, y: number): boolean {
+        return (
+            super.hits(area, x, y) &&
+            (!Sprite.pixelPicking || this.opaqueAt(x, y))
+        );
     }
 
     /** x, y are in the rectangle's own (unscaled) space; a few pixels of slack so tiny images stay easy to grab */

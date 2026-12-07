@@ -118,6 +118,29 @@ export class Game extends Scene {
     };
     private onToggleGhost = () => this.setGhost(!Bone.ghost);
 
+    /** A: select everything. In pose mode only the bones (objects just follow them). */
+    private onSelectAllKey = (e: KeyboardEvent) => {
+        const t = e.target as HTMLElement | null;
+        if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || e.key.toLowerCase() !== "a")
+            return;
+        if (Bone.selectionLocked) return; // editing a mesh / placing a bendy bone
+        const { objects, mode } = useObjectsStore.getState();
+        const visible = objects.filter((o) => o.alive && !o.hidden);
+
+        Rect.setGroup([]);
+        for (const o of objects) if (o instanceof Rect) o.deselect();
+        Bone.setSelection(visible.filter((o): o is Bone => o instanceof Bone));
+        if (mode === "pose") return;
+
+        // locked (🔒) objects stay out, like with the box select
+        const rects = visible.filter(
+            (o): o is Rect => o instanceof Rect && !o.noPick,
+        );
+        if (rects.length > 1) Rect.setGroup(rects);
+        else rects[0]?.select();
+    };
+
     /** every frame: skinned meshes follow their bones (bones can move, be animated or IK-solved at any time) */
     update() {
         Mesh.updateAll();
@@ -139,6 +162,7 @@ export class Game extends Scene {
         Bone.setView({ zoom: 1, ghost: false });
         Rect.setUi(1);
         this.input.keyboard?.on("keydown", this.onGhostKey);
+        this.input.keyboard?.on("keydown", this.onSelectAllKey);
         EventBus.on("toggle-ghost", this.onToggleGhost);
 
         this.objectBuilder = new ObjectBuilder(this, this.grid);
@@ -204,6 +228,7 @@ export class Game extends Scene {
             EventBus.off("delete-ik");
             EventBus.off("toggle-ghost", this.onToggleGhost);
             this.input?.keyboard?.off("keydown", this.onGhostKey);
+            this.input?.keyboard?.off("keydown", this.onSelectAllKey);
             Bone.all.clear();
             Mesh.all.clear();
             this.unsubMode?.();

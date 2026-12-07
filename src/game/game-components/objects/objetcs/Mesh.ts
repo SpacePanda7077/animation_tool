@@ -1,6 +1,11 @@
-import type { Scene, GameObjects } from "phaser";
+import type { Scene, GameObjects, Geom } from "phaser";
 import { Rect, type RectState } from "./Rect";
 import { Bone } from "./Bone";
+import {
+    bindToCurve,
+    followCurve,
+    type CurveBind,
+} from "../../../../export/runtime";
 import type { sprite_config } from "../configuration";
 import {
     MAX_GRID,
@@ -53,6 +58,8 @@ export type MeshState = RectState & {
     outline?: number[];
     /** outline meshes: the points as you drew them (unit space), to generate again */
     drawn?: { x: number; y: number }[];
+    /** follow a smooth curve through the bones instead of folding at the joints */
+    smooth?: boolean;
 };
 
 export type mesh_config = sprite_config & {
@@ -110,6 +117,12 @@ export class Mesh extends Rect {
     /** outline meshes: the points as you drew them (unit space) */
     drawn: { x: number; y: number }[] = [];
 
+    /** follow a smooth curve through the bones instead of folding at the joints (needs 2+ bones) */
+    smooth = false;
+    /** pose mode, smooth bend: the bones of the curve and where every vertex sits on it */
+    private curveBones: Bone[] = [];
+    private curveBinds: CurveBind[] = [];
+
     /** pose mode: per vertex, per weight, the bone and the vertex in that bone's frame at bind time */
     private bound = false;
     private bindBones: (Bone | null)[][] = [];
@@ -137,7 +150,8 @@ export class Mesh extends Rect {
         // invisible, but still there to be clicked
         this.rect.setFillStyle(0xffffff, 0);
 
-        this.mesh = scene.add.mesh2d(0, 0, config.texture, [], []);
+        // last argument flipV: our v = 0 is the TOP of the picture, Phaser's default is the bottom
+        this.mesh = scene.add.mesh2d(0, 0, config.texture, [], [], true);
         // the vertices change every frame while posing, so let the renderer draw plain triangles
         this.mesh.setRenderAsTriangles(true);
 
@@ -264,6 +278,34 @@ export class Mesh extends Rect {
         if (this.locked || on === this.trim) return;
         this.trim = on;
         this.retriangulate();
+    }
+
+    // ------------------------------------------------------------------
+    // Picking
+    // ------------------------------------------------------------------
+
+    /** only the visible part of the picture, where it is drawn now (also when bent), can be clicked */
+    protected hits(area: Geom.Rectangle, x: number, y: number): boolean {
+        if (!this.mesh) return super.hits(area, x, y);
+        const p = this.rigidPoint({
+            x: x / this.rect.width - 0.5,
+            y: y / this.rect.height - 0.5,
+        });
+        const out = this.mesh.vertices;
+        const at = (i: number) => ({ x: out[i * 4], y: out[i * 4 + 1] });
+        for (let t = 0; t < this.indices.length; t += 3) {
+            const ids = [this.indices[t], this.indices[t + 1], this.indices[t + 2]];
+            const w = barycentric(p, at(ids[0]), at(ids[1]), at(ids[2]));
+            if (!w || w.some((c) => c < -1e-6)) continue;
+            let u = 0;
+            let v = 0;
+            ids.forEach((id, k) => {
+                u += this.vertices[id].u * w[k];
+                v += this.vertices[id].v * w[k];
+            });
+            if (this.alpha()(u - 0.5, v - 0.5)) return true;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------
@@ -586,6 +628,7 @@ export class Mesh extends Rect {
         this.edges = cut.cuts;
         this.drawn = drawn.map((p) => ({ x: p.x, y: p.y }));
         this.weightTo(chain);
+        this.smooth = chain.length >= 2;
         this.bound = false;
         this.retriangulate();
         return null;
@@ -659,6 +702,40 @@ export class Mesh extends Rect {
         this.rebuildGeometry();
     }
 
+    setSmooth(on: boolean) {
+        if (this.locked || on === this.smooth) return;
+        this.smooth = on;
+        this.onChange?.(this);
+    }
+
+    /** the bones of the smooth bend, root first (empty = ordinary skinning) */
+    curveChain(): Bone[] {
+        if (!this.smooth) return [];
+        const ids = new Set(
+            this.vertices.flatMap((v) => v.weights.map((w) => w.boneId)),
+        );
+        const used = [...Bone.all].filter((b) => b.alive && ids.has(b.id));
+        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
+        used.sort((a, b) => depth(a) - depth(b));
+        if (used.length < 2) return [];
+        // walk up from the last bone to the first one
+        const chain: Bone[] = [];
+        for (let b: Bone | null = used[used.length - 1]; b; b = b.parent) {
+            chain.unshift(b);
+            if (b === used[0]) return chain;
+        }
+        return []; // not one line of parents and children
+    }
+
+    /** the curve's control points right now */
+    private joints(bones: Bone[]) {
+        const last = bones[bones.length - 1];
+        return [
+            ...bones.map((b) => ({ x: b.pivot.x, y: b.pivot.y })),
+            { x: last.poll.x, y: last.poll.y },
+        ];
+    }
+
     /** back to a rigid mesh (setup mode only) */
     clearWeights() {
         if (this.locked) return;
@@ -690,7 +767,15 @@ export class Mesh extends Rect {
         this.bindBones = [];
         this.bindX = [];
         this.bindY = [];
+        this.curveBones = this.curveChain();
+        this.curveBinds = [];
         if (!this.hasWeights) return;
+        if (this.curveBones.length) {
+            const joints = this.joints(this.curveBones);
+            this.curveBinds = this.vertices.map((v) =>
+                bindToCurve(joints, this.rigidPoint(v)),
+            );
+        }
 
         const byId = new Map<string, Bone>();
         for (const b of Bone.all) if (b.alive) byId.set(b.id, b);
@@ -725,11 +810,20 @@ export class Mesh extends Rect {
         // a bone's cosine / sine are the same for all of its vertices: work them out once per call
         const frames = new Map<Bone, { c: number; s: number }>();
 
+        const curve =
+            skinned &&
+            this.curveBinds.length === this.vertices.length &&
+            this.curveBones.every((b) => b.alive)
+                ? this.joints(this.curveBones)
+                : null;
+
         for (let i = 0; i < this.vertices.length; i++) {
             const v = this.vertices[i];
-            let pos: { x: number; y: number } | null = null;
+            let pos: { x: number; y: number } | null = curve
+                ? followCurve(curve, this.curveBinds[i])
+                : null;
 
-            if (skinned && v.weights.length > 0) {
+            if (!pos && skinned && v.weights.length > 0) {
                 let sx = 0;
                 let sy = 0;
                 let total = 0;
@@ -854,6 +948,7 @@ export class Mesh extends Rect {
             edges: this.edges.map(([a, b]) => [a, b]),
             outline: [...this.outline],
             drawn: this.drawn.map((p) => ({ ...p })),
+            smooth: this.smooth,
         };
     }
 
@@ -868,6 +963,7 @@ export class Mesh extends Rect {
             edges?: [number, number][];
             outline?: number[];
             drawn?: { x: number; y: number }[];
+            smooth?: boolean;
         },
     ) {
         super.restore(s); // this also gives the rectangle a fill again...
@@ -878,6 +974,7 @@ export class Mesh extends Rect {
             this.opaque = undefined; // another picture: read it again when needed
         }
         if (s.trim !== undefined) this.trim = s.trim;
+        this.smooth = s.smooth ?? false;
         if (s.cols !== undefined) this.cols = clampGrid(s.cols);
         if (s.rows !== undefined) this.rows = clampGrid(s.rows);
         if (s.vertices && s.indices) {

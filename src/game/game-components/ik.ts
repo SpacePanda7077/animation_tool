@@ -505,6 +505,26 @@ export class IKConstraint {
         }
     }
 
+    /**
+     * Reset pose: call once the bones are back in their setup pose. Every target goes back onto its chain's tip
+     * and the pole back beside the knee, so the IK doesn't pull the chain into the old pose again.
+     */
+    static resetAll() {
+        if (Bone.mode !== "pose") return;
+        for (const c of IKConstraint.all) {
+            if (c.destroyed || !c.enabled) continue;
+            c.targetX = c.boneB.poll.x;
+            c.targetY = c.boneB.poll.y;
+            // a straight chain has no bend side: leave the pole, it decides which way the joint will bend
+            if (Math.abs(c.kneeCross()) >= 1) {
+                const pole = c.defaultPole();
+                c.poleX = pole.x;
+                c.poleY = pole.y;
+            }
+            c.draw();
+        }
+    }
+
     /** redraw only (zoom / ghost changed); never moves anything */
     static restyleAll() {
         for (const c of IKConstraint.all) c.draw();

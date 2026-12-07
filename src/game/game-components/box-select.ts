@@ -125,6 +125,7 @@ export class BoxSelect {
                 o instanceof Rect &&
                 o.alive &&
                 !o.hidden &&
+                !o.noPick &&
                 rectHitsBox(o, box),
         );
 

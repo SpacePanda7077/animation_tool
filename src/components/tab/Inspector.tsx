@@ -3,6 +3,7 @@ import { isRoot, Obj, useObjectsStore } from "../../store/object-store";
 import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 import { Sprite } from "../../game/game-components/objects/objetcs/Sprite";
 import { Mesh } from "../../game/game-components/objects/objetcs/Mesh";
+import { deleteObject } from "../../game/game-components/objects/delete";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { IKConstraint } from "../../game/game-components/ik";
 import { EventBus } from "../../game/EventBus";
@@ -343,6 +344,39 @@ function Layers() {
                         className={o.visible ? "opacity-90" : "opacity-30"}
                     >
                         👁
+                    </button>
+                    {o instanceof Rect && (
+                        <button
+                            title={
+                                o.noPick
+                                    ? "Locked: canvas clicks go through it. Click to unlock"
+                                    : "Lock: stop canvas clicks from picking it"
+                            }
+                            draggable={false}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                o.setNoPick(!o.noPick);
+                            }}
+                            className={o.noPick ? "opacity-90" : "opacity-30"}
+                        >
+                            {o.noPick ? "🔒" : "🔓"}
+                        </button>
+                    )}
+                    <button
+                        title={
+                            o instanceof Bone
+                                ? "Delete this bone and the bones below it (Ctrl+Z to undo)"
+                                : "Delete (Ctrl+Z to undo)"
+                        }
+                        draggable={false}
+                        disabled={!setup}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            deleteObject(o);
+                        }}
+                        className="opacity-60 hover:opacity-100 disabled:opacity-20"
+                    >
+                        ✕
                     </button>
                 </div>
                 <div className="flex flex-col gap-1 mt-1">
@@ -726,6 +760,15 @@ function Properties() {
                         </button>
                     </div>
                     <BindToChain mesh={mesh} posing={posing} />
+                    <label className="col-span-2 flex items-center gap-2 text-xs text-[#b5b0b0]">
+                        <input
+                            type="checkbox"
+                            checked={mesh.smooth}
+                            disabled={posing}
+                            onChange={(e) => mesh.setSmooth(e.target.checked)}
+                        />
+                        Smooth bend (2 or more bones)
+                    </label>
                     <details className="col-span-2 text-[11px] text-[#878080]">
                         <summary className="cursor-pointer hover:text-[#b5b0b0]">
                             Optional: uniform grid

@@ -69,6 +69,8 @@ export type ExportPart = {
     vertices?: ExportMeshVertex[];
     /** meshes only: triangle indices (flat list, 3 per triangle) */
     indices?: number[];
+    /** meshes with "smooth bend": bone names, root first; the mesh follows one curve through them */
+    curve?: string[];
 };
 
 /**

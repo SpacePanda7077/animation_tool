@@ -275,6 +275,9 @@ export function buildExport(options: ExportOptions): ExportResult {
             }));
             part.vertices = verts;
             part.indices = [...r.indices];
+            const curve = r.curveChain().map((b) => boneIdToName.get(b.id));
+            if (curve.length && curve.every((n) => n !== undefined))
+                part.curve = curve as string[];
         }
         return part;
     });

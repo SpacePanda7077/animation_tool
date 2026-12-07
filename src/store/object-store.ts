@@ -5,6 +5,8 @@ import {
     type BoneMode,
 } from "../game/game-components/objects/objetcs/Bone";
 
+import { IKConstraint } from "../game/game-components/ik";
+
 export type Obj = Rect | Bone;
 
 /** an IK constraint, or its target / pole, picked in the layers list or on the canvas */
@@ -153,6 +155,7 @@ export const useObjectsStore = create<object_store_type>((set, get) => ({
         const bones = get().objects.filter((o): o is Bone => o instanceof Bone);
         bones.forEach((b) => b.resetPose());
         bones.filter((b) => !b.parent).forEach((b) => b.layout());
+        IKConstraint.resetAll(); // after the layout: it reads the chain's reset position
         set((s) => ({ version: s.version + 1 }));
     },
 
