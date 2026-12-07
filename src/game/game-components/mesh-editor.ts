@@ -5,8 +5,15 @@ import { useMeshEditStore } from "../../store/mesh-edit-store";
 import { useObjectsStore } from "../../store/object-store";
 import { BoxSelect } from "./box-select";
 import type { Mesh } from "./objects/objetcs/Mesh";
+import { distToSegment, snapUnit } from "./objects/objetcs/mesh-math";
 
 /**
+ * Mesh editing on the canvas, one tool at a time:
+ *  - outline: click around the picture, click the first point (or Enter) to close. Drag a point to move it,
+ *    Backspace removes the last one.
+ *  - bones: click bones to pick / unpick them, then "Generate segments" in the inspector.
+ *  - vertices (below).
+ *
  * Edits the vertices of a mesh on the canvas (see mesh-edit-store for what is being edited):
  *    - drag a vertex to move it
  *    - click an empty spot to add one
@@ -110,11 +117,60 @@ export class MeshEditor {
     }
 
     private onKey = (e: KeyboardEvent) => {
-        if (!this.mesh || e.key !== "Escape") return;
+        if (!this.mesh) return;
         const t = e.target as HTMLElement | null;
         if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
-        useMeshEditStore.getState().end();
+        const s = useMeshEditStore.getState();
+        if (e.key === "Escape") s.end();
+        if (s.tool !== "outline") return;
+        if (e.key === "Enter" && s.draft.length >= 3) this.closeOutline();
+        if (e.key === "Backspace") s.setDraft(s.draft.slice(0, -1));
     };
+
+    // ------------------------------------------------------------------ outline and bones
+
+    private closeOutline() {
+        const s = useMeshEditStore.getState();
+        s.setDraft(s.draft, true);
+        s.setTool("bones");
+    }
+
+    /** the draft point under the mouse, or -1 */
+    private draftAt(x: number, y: number): number {
+        const mesh = this.mesh!;
+        return useMeshEditStore.getState().draft.findIndex((v) => {
+            const p = mesh.rigidPoint(v);
+            return Math.hypot(p.x - x, p.y - y) <= 10 * Rect.ui;
+        });
+    }
+
+    private outlineDown(x: number, y: number) {
+        const s = useMeshEditStore.getState();
+        const hit = this.draftAt(x, y);
+        if (hit === 0 && !s.closed && s.draft.length >= 3) {
+            this.closeOutline();
+        } else if (hit >= 0) {
+            this.dragging = hit;
+        } else if (!s.closed) {
+            const u = this.mesh!.unitFromWorld(x, y);
+            s.setDraft([...s.draft, snapUnit(u.x, u.y)]); // kept inside the picture
+        }
+    }
+
+    /** click near a bone to pick or unpick it */
+    private bonesDown(x: number, y: number) {
+        let best: Bone | null = null;
+        let bestD = 10 * Rect.ui;
+        for (const b of Bone.all) {
+            if (!b.alive) continue;
+            const d = distToSegment(x, y, b.pivot.x, b.pivot.y, b.poll.x, b.poll.y);
+            if (d <= bestD) {
+                bestD = d;
+                best = b;
+            }
+        }
+        if (best) useMeshEditStore.getState().toggleBone(best);
+    }
 
     // ------------------------------------------------------------------ pointer
 
@@ -123,6 +179,10 @@ export class MeshEditor {
         if (!mesh || ((p.event as MouseEvent).button ?? 0) !== 0) return;
         this.pointer = { x: p.worldX, y: p.worldY };
         const ev = p.event as MouseEvent;
+
+        const { tool } = useMeshEditStore.getState();
+        if (tool === "outline") return this.outlineDown(p.worldX, p.worldY);
+        if (tool === "bones") return this.bonesDown(p.worldX, p.worldY);
 
         const hit = mesh.vertexAt(p.worldX, p.worldY, 10 * Rect.ui);
         if (hit >= 0) {
@@ -165,6 +225,16 @@ export class MeshEditor {
             this.onUp();
             return;
         }
+        const s = useMeshEditStore.getState();
+        if (s.tool === "outline") {
+            if (this.dragging >= 0) {
+                const u = mesh.unitFromWorld(p.worldX, p.worldY);
+                const next = [...s.draft];
+                next[this.dragging] = snapUnit(u.x, u.y);
+                s.setDraft(next, s.closed);
+            }
+            return;
+        }
         if (this.linking >= 0) {
             // only update the ghost line (drawn in draw())
             return;
@@ -186,7 +256,11 @@ export class MeshEditor {
             if (target >= 0 && target !== this.linking) {
                 mesh.addEdge(this.linking, target);
             }
-        } else if (this.dragging >= 0 && this.moved) {
+        } else if (
+            useMeshEditStore.getState().tool === "vertices" &&
+            this.dragging >= 0 &&
+            this.moved
+        ) {
             mesh?.retriangulate();
         }
         this.dragging = -1;
@@ -202,6 +276,30 @@ export class MeshEditor {
         g.clear();
         if (!mesh) return;
         const ui = Rect.ui;
+        const s = useMeshEditStore.getState();
+        if (s.tool !== "vertices") {
+            const line = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+                g.lineBetween(a.x, a.y, b.x, b.y);
+            // picked bones (green)
+            g.lineStyle(5 * ui, 0x66bb6a, 0.9);
+            for (const b of s.bones) if (b.alive) line(b.pivot, b.poll);
+
+            const draft = s.draft.map((v) => mesh.rigidPoint(v));
+            g.lineStyle(2 * ui, 0xff9800, 1);
+            draft.forEach((p, i) => {
+                if (i > 0) line(draft[i - 1], p);
+            });
+            if (s.closed) line(draft[draft.length - 1], draft[0]);
+            else if (s.tool === "outline" && draft.length && this.pointer) {
+                g.lineStyle(1 * ui, 0xff9800, 0.5);
+                line(draft[draft.length - 1], this.pointer);
+            }
+            draft.forEach((p, i) => {
+                g.fillStyle(i === 0 ? 0xffb300 : 0x4fc3f7, 1);
+                g.fillCircle(p.x, p.y, (i === 0 && !s.closed ? 6 : 4.5) * ui);
+            });
+            return;
+        }
         const pts = mesh.vertices.map((v) => mesh.rigidPoint(v));
 
         // triangles (faint white)
