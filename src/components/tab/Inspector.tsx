@@ -34,55 +34,63 @@ export default function Inspector() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mesh editing (vertices / weight painting)                           */
+/* Bendy bone tool (two points + number of segments)                    */
+/* ------------------------------------------------------------------ */
+
+function BendyPanel() {
+    const phase = useBendyStore((s) => s.phase);
+    const segments = useBendyStore((s) => s.segments);
+    const { end, setSegments } = useBendyStore.getState();
+    if (phase === "off") return null;
+
+    const hint =
+        phase === "first"
+            ? "Click the first point."
+            : phase === "second"
+              ? "Click the second point. The dots show where the segments will meet."
+              : "Change the number of segments until it feels right, then press Done.";
+
+    return (
+        <div className="flex flex-col gap-2 rounded border border-[#ffd54f] p-2">
+            <div className="flex items-center justify-between">
+                <div className="text-xs text-white">Bendy bone</div>
+                <button
+                    className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
+                    onClick={end}
+                    title="Enter / Esc"
+                >
+                    {phase === "adjust" ? "Done" : "Cancel"}
+                </button>
+            </div>
+            <div className="text-xs text-[#b5b0b0]">{hint}</div>
+            <NumberField
+                label={`Segments (1–${MAX_SEGMENTS})`}
+                value={segments}
+                onCommit={(v) => setSegments(v)}
+            />
+            <div className="text-[11px] text-[#878080]">
+                Hold Ctrl to snap points to the grid. Every segment is a
+                normal bone: rotate them in pose mode and the chain bends.
+            </div>
+        </div>
+    );
+}
+
+/* ------------------------------------------------------------------ */
+/* Mesh editing (vertices)                                             */
 /* ------------------------------------------------------------------ */
 
 function MeshEditPanel() {
     const target = useMeshEditStore((s) => s.target);
-    const tool = useMeshEditStore((s) => s.tool);
-    const brush = useMeshEditStore((s) => s.brush);
-    const strength = useMeshEditStore((s) => s.strength);
-    const paint = useMeshEditStore((s) => s.paint);
-    const detail = useMeshEditStore((s) => s.detail);
-    const notice = useMeshEditStore((s) => s.notice);
-    const zoneId = useMeshEditStore((s) => s.zone);
-    const autoQuad = useMeshEditStore((s) => s.autoQuad);
-    const posing = useObjectsStore((s) => s.mode) === "pose";
-    const { end, setTool, setBrush, setStrength, setPaint, setDetail } =
-        useMeshEditStore.getState();
-    useObjectsStore((s) => s.version); // weights / vertices change -> refresh
-    useObjectsStore((s) => s.selected); // the active bone changes with the selection
+    const { end } = useMeshEditStore.getState();
+    useObjectsStore((s) => s.version); // vertices change -> refresh
     if (!target) return null;
-
-    const bone = Bone.active && Bone.active.alive ? Bone.active : null;
-    const tab = (
-        id: "outline" | "quads" | "weights" | "vertices" | "bend",
-        label: string,
-        disabled = false,
-    ) => (
-        <button
-            disabled={disabled}
-            title={disabled ? "Needs setup mode" : undefined}
-            className={`flex-1 whitespace-nowrap text-xs rounded px-2 py-1 text-white disabled:opacity-40 ${tool === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
-            onClick={() => setTool(id)}
-        >
-            {label}
-        </button>
-    );
-    const mode = (id: "add" | "remove" | "smooth", label: string) => (
-        <button
-            className={`flex-1 text-xs rounded px-2 py-1 text-white ${paint === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
-            onClick={() => setPaint(id)}
-        >
-            {label}
-        </button>
-    );
 
     return (
         <div className="flex flex-col gap-2 rounded border border-[#878080] p-2">
             <div className="flex items-center justify-between">
                 <div className="text-xs text-white truncate">
-                    Editing mesh: {target.name}
+                    Editing vertices: {target.name}
                 </div>
                 <button
                     className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
@@ -92,373 +100,30 @@ function MeshEditPanel() {
                     Done
                 </button>
             </div>
-            <div className="flex flex-wrap gap-1">
-                {tab("outline", "Outline", posing)}
-                {tab("quads", "Quads")}
-                {tab("vertices", "Vertices")}
-                {tab("weights", "Weights")}
-                {tab("bend", "Bend")}
+            <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+                <input
+                    type="checkbox"
+                    checked={target.trim}
+                    onChange={(e) => target.setTrim(e.target.checked)}
+                />
+                Trim transparent areas
+            </label>
+            <div className="flex gap-2 justify-end">
+                <button
+                    className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
+                    onClick={() => target.resetToCorners()}
+                    title="Remove every extra vertex and keep only the four corners (this unbinds the mesh)"
+                >
+                    Reset to corners
+                </button>
             </div>
-
-            {posing && (
-                <div className="text-[11px] text-[#9ccc9c]">
-                    Pose preview: the mesh is shown deformed by the current
-                    pose. Rotate bones (or scrub the animation) between
-                    strokes to test. Everything you edit is saved to the setup
-                    pose.
-                </div>
-            )}
-
-            {tool === "quads" ? (
-                <>
-                    <div className="text-[11px] text-[#878080]">
-                        Like Godot: click <b className="text-[#b5b0b0]">4 points</b>{" "}
-                        around a part and it becomes a quad, cut into two
-                        triangles for you. Click an existing point to reuse it,
-                        so neighbouring quads share edges (put a row of points
-                        right where a joint bends). Enter closes a triangle or
-                        polygon early, Backspace removes the last point, Esc
-                        cancels, Shift+click a face deletes it. Drag points in
-                        the Vertices tab.
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <input
-                            type="checkbox"
-                            checked={autoQuad}
-                            onChange={(e) =>
-                                useMeshEditStore
-                                    .getState()
-                                    .setAutoQuad(e.target.checked)
-                            }
-                        />
-                        Make the face as soon as I place the 4th point
-                    </label>
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="text-[11px] text-[#878080]">
-                            {target.manual
-                                ? `${target.faces.length} faces, ${target.vertices.length} points`
-                                : "Not started: your first face replaces the automatic mesh."}
-                        </div>
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            title="Remove every point and face and start over (weights go too)"
-                            onClick={() => target.clearMesh()}
-                        >
-                            Clear mesh
-                        </button>
-                    </div>
-                    {notice && (
-                        <div className="text-[11px] text-[#ffb74d]">
-                            {notice}
-                        </div>
-                    )}
-                    <div className="text-[11px] text-[#878080]">
-                        Outline &amp; generate, the grid and Reset to corners
-                        replace hand-made faces with an automatic mesh.
-                    </div>
-                </>
-            ) : tool === "bend" ? (
-                (() => {
-                    const { setZone, setNotice } = useMeshEditStore.getState();
-                    const size = Math.max(
-                        target.rect.displayWidth,
-                        target.rect.displayHeight,
-                    );
-                    const zone = target.zones.find((z) => z.child === zoneId);
-                    const names = (child: string) => {
-                        const c = [...Bone.all].find(
-                            (b) => b.alive && b.id === child,
-                        );
-                        return c && c.parent
-                            ? `${c.parent.name} → ${c.name}`
-                            : null;
-                    };
-                    const addable = !!bone && !!bone.parent;
-                    return (
-                        <>
-                            <div className="text-[11px] text-[#878080]">
-                                Choose where a joint bends. Pick the{" "}
-                                <b className="text-[#b5b0b0]">lower bone</b> of
-                                the joint (e.g. the forearm) in the list above,
-                                then add a zone. Drag the middle handle to move
-                                where it bends, the edge handles to change how
-                                far it spreads. Dot colours show the lower
-                                bone&apos;s pull live.
-                                {posing &&
-                                    " In pose mode the handles are hidden, use the sliders below to see the result on the posed mesh."}
-                            </div>
-                            <button
-                                className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-3 py-1 disabled:opacity-40 truncate"
-                                disabled={!addable}
-                                onClick={() => {
-                                    if (!bone) return;
-                                    const err = target.addZone(bone);
-                                    setNotice(err);
-                                    if (!err) setZone(bone.id);
-                                }}
-                            >
-                                {bone
-                                    ? addable
-                                        ? `Add bend zone at ${bone.name}`
-                                        : `${bone.name} has no parent bone`
-                                    : "Pick a bone in the list above"}
-                            </button>
-                            {notice && (
-                                <div className="text-[11px] text-[#ffb74d]">
-                                    {notice}
-                                </div>
-                            )}
-                            {target.zones.length > 0 && (
-                                <div className="flex flex-col gap-1">
-                                    {target.zones.map((z) => {
-                                        const label = names(z.child);
-                                        return (
-                                            <div
-                                                key={z.child}
-                                                className={`flex items-center gap-1 rounded px-2 py-1 text-xs ${z.child === zoneId ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
-                                            >
-                                                <button
-                                                    className="flex-1 text-left text-white truncate"
-                                                    onClick={() => setZone(z.child)}
-                                                >
-                                                    {label ?? "(bone missing)"}
-                                                </button>
-                                                <button
-                                                    className="text-[#b5b0b0] hover:text-white"
-                                                    title="Remove this zone (the weights it made stay)"
-                                                    onClick={() => {
-                                                        target.removeZone(z.child);
-                                                        if (zoneId === z.child)
-                                                            setZone(null);
-                                                    }}
-                                                >
-                                                    ✕
-                                                </button>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                            {zone && (
-                                <>
-                                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                                        <span className="w-14">Position</span>
-                                        <input
-                                            type="range"
-                                            min={-Math.round(size / 2)}
-                                            max={Math.round(size / 2)}
-                                            value={Math.round(zone.center)}
-                                            onChange={(e) =>
-                                                target.updateZone(zone.child, {
-                                                    center: Number(e.target.value),
-                                                })
-                                            }
-                                            className="flex-1"
-                                        />
-                                        <span className="w-10 text-right text-white">
-                                            {Math.round(zone.center)}
-                                        </span>
-                                    </label>
-                                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                                        <span className="w-14">Width</span>
-                                        <input
-                                            type="range"
-                                            min={2}
-                                            max={Math.round(size)}
-                                            value={Math.round(zone.width)}
-                                            onChange={(e) =>
-                                                target.updateZone(zone.child, {
-                                                    width: Number(e.target.value),
-                                                })
-                                            }
-                                            className="flex-1"
-                                        />
-                                        <span className="w-10 text-right text-white">
-                                            {Math.round(zone.width)}
-                                        </span>
-                                    </label>
-                                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                                        <span className="w-14">Smooth</span>
-                                        <input
-                                            type="range"
-                                            min={0}
-                                            max={100}
-                                            value={Math.round(zone.curve * 100)}
-                                            onChange={(e) =>
-                                                target.updateZone(zone.child, {
-                                                    curve:
-                                                        Number(e.target.value) /
-                                                        100,
-                                                })
-                                            }
-                                            className="flex-1"
-                                        />
-                                        <span className="w-10 text-right text-white">
-                                            {Math.round(zone.curve * 100)}%
-                                        </span>
-                                    </label>
-                                    <div className="text-[11px] text-[#878080]">
-                                        Narrow = a hinge (robot elbow). Wide =
-                                        a soft, rubbery bend. Smooth eases the
-                                        start and end. Fine-tune with the
-                                        Weights brush afterwards.
-                                    </div>
-                                </>
-                            )}
-                        </>
-                    );
-                })()
-            ) : tool === "outline" ? (
-                <>
-                    <div className="text-[11px] text-[#878080]">
-                        <b className="text-[#b5b0b0]">1.</b> Click around the
-                        part of the picture you want, point by point. Click the
-                        first point (or press Enter) to close the shape.{" "}
-                        <b className="text-[#b5b0b0]">2.</b> Press Generate.
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <span className="w-14">Detail</span>
-                        <input
-                            type="range"
-                            min={2}
-                            max={40}
-                            value={detail}
-                            onChange={(e) => setDetail(Number(e.target.value))}
-                            className="flex-1"
-                        />
-                        <span className="w-8 text-right text-white">
-                            {detail}
-                        </span>
-                    </label>
-                    <div className="flex gap-2 justify-end">
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            disabled={!target.hasHull || posing}
-                            onClick={() => target.resetToCorners()}
-                            title="Remove the outline and every vertex, back to the four corners"
-                        >
-                            Clear outline
-                        </button>
-                        <button
-                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-3 py-1 disabled:opacity-40"
-                            disabled={!target.hasHull || posing}
-                            onClick={() => target.generate(detail)}
-                            title="Fill the outline with vertices and triangles"
-                        >
-                            Generate
-                        </button>
-                    </div>
-                    {notice && (
-                        <div className="text-[11px] text-[#ffb74d]">
-                            {notice}
-                        </div>
-                    )}
-                    <div className="text-[11px] text-[#878080]">
-                        {target.hasHull
-                            ? `Outline: ${target.hull.length} points, ${target.vertices.length} vertices. Detail = about how many vertices fit across the longest side; Generate again to change it (your outline points are kept). Weights you painted are carried over. Drawing a new outline replaces this one. Fine-tune in the Vertices tab.`
-                            : "Backspace removes the last point, Esc cancels the shape."}
-                    </div>
-                </>
-            ) : tool === "weights" ? (
-                <>
-                    <div className="text-xs text-[#b5b0b0]">
-                        Painting:{" "}
-                        <span className="text-white">
-                            {bone ? bone.name : "pick a bone in the list above"}
-                        </span>
-                    </div>
-                    <div className="flex gap-1">
-                        {mode("add", "Add")}
-                        {mode("remove", "Remove")}
-                        {mode("smooth", "Smooth")}
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <span className="w-14">Brush</span>
-                        <input
-                            type="range"
-                            min={5}
-                            max={200}
-                            value={brush}
-                            onChange={(e) => setBrush(Number(e.target.value))}
-                            className="flex-1"
-                        />
-                        <span className="w-8 text-right text-white">
-                            {brush}
-                        </span>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <span className="w-14">Strength</span>
-                        <input
-                            type="range"
-                            min={1}
-                            max={100}
-                            value={Math.round(strength * 100)}
-                            onChange={(e) =>
-                                setStrength(Number(e.target.value) / 100)
-                            }
-                            className="flex-1"
-                        />
-                        <span className="w-8 text-right text-white">
-                            {Math.round(strength * 100)}
-                        </span>
-                    </label>
-                    <div className="flex gap-2 justify-end">
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            disabled={!target.hasWeights}
-                            onClick={() => target.clearWeights()}
-                        >
-                            Clear weights
-                        </button>
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
-                            onClick={() => {
-                                const bones = [...Bone.all].filter(
-                                    (b) => b.alive,
-                                );
-                                if (bones.length) target.autoWeight(bones, 2);
-                            }}
-                        >
-                            Auto-weight
-                        </button>
-                    </div>
-                    <div className="text-[11px] text-[#878080]">
-                        Drag on the canvas to paint. Hold Alt for the opposite
-                        of the chosen mode. Blue = none of this bone, red = all
-                        of it, grey = no weights yet (rigid).
-                    </div>
-                </>
-            ) : (
-                <>
-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <input
-                            type="checkbox"
-                            checked={target.trim}
-                            disabled={target.hasHull}
-                            onChange={(e) => target.setTrim(e.target.checked)}
-                        />
-                        Trim transparent areas
-                        {target.hasHull ? " (not used with an outline)" : ""}
-                    </label>
-                    <div className="flex gap-2 justify-end">
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
-                            onClick={() => target.resetToCorners()}
-                            title="Remove every extra vertex and keep only the four corners"
-                        >
-                            Reset to corners
-                        </button>
-                    </div>
-                    <div className="text-[11px] text-[#878080]">
-                        Click empty space to add a vertex, drag to move,
-                        Shift+click to delete. Ctrl+drag between vertices to
-                        force an edge (orange). Shift+click an edge to remove
-                        it. With an outline, points stay inside it (green points
-                        are the outline); without one the four corner dots stay
-                        put.
-                    </div>
-                </>
-            )}
+            <div className="text-[11px] text-[#878080]">
+                Click empty space to add a vertex, drag to move, Shift+click to
+                delete. Ctrl+drag between vertices to force an edge (orange).
+                Shift+click an edge to remove it. The four corner dots stay
+                put. A bound mesh keeps following its bendy bone while you
+                edit.
+            </div>
         </div>
     );
 }
@@ -961,57 +626,21 @@ function Properties() {
                         <input
                             type="checkbox"
                             checked={mesh.trim}
-                            disabled={posing || mesh.hasHull}
+                            disabled={posing}
                             onChange={(e) => mesh.setTrim(e.target.checked)}
                         />
                         Trim transparent areas
                     </label>
-                    <div className="col-span-2 flex flex-wrap gap-2 justify-end">
-                        <button
-                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-2 py-1"
-                            onClick={() =>
-                                useMeshEditStore
-                                    .getState()
-                                    .begin(mesh, "quads")
-                            }
-                            title="Click 4 points to make a quad, Godot style"
-                        >
-                            Quads
-                        </button>
+                    <div className="col-span-2 flex gap-2 justify-end">
                         <button
                             disabled={posing}
-                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() =>
-                                useMeshEditStore
-                                    .getState()
-                                    .begin(mesh, "outline")
-                            }
-                            title="Draw around the part you want, then Generate"
-                        >
-                            Outline &amp; generate
-                        </button>
-                        <button
                             className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
                             onClick={() =>
-                                useMeshEditStore
-                                    .getState()
-                                    .begin(mesh, "vertices")
+                                useMeshEditStore.getState().begin(mesh)
                             }
                         >
                             Edit vertices
                         </button>
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() =>
-                                useMeshEditStore
-                                    .getState()
-                                    .begin(mesh, "weights")
-                            }
-                        >
-                            Paint weights
-                        </button>
-                    </div>
-                    <div className="col-span-2 flex gap-2 justify-end">
                         <button
                             disabled={posing}
                             className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
@@ -1020,25 +649,8 @@ function Properties() {
                         >
                             Reset to corners
                         </button>
-                        <button
-                            disabled={!mesh.hasWeights}
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() => mesh.clearWeights()}
-                        >
-                            Clear weights
-                        </button>
-                        <button
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() => {
-                                const bones = [...Bone.all].filter(
-                                    (b) => b.alive,
-                                );
-                                if (bones.length) mesh.autoWeight(bones, 2);
-                            }}
-                        >
-                            Auto-weight
-                        </button>
                     </div>
+                    <BindToChain mesh={mesh} posing={posing} />
                     <details className="col-span-2 text-[11px] text-[#878080]">
                         <summary className="cursor-pointer hover:text-[#b5b0b0]">
                             Optional: uniform grid
@@ -1060,12 +672,9 @@ function Properties() {
                             </div>
                             <div>
                                 New meshes start with only the four corners. Use{" "}
-                                <b>Quads</b> to build it by hand, quad by quad
-                                (like Godot), <b>Outline &amp; generate</b> to
-                                draw around the part you want (like Spine), or{" "}
-                                <b>Edit vertices</b> to place points. A
-                                uniform grid is optional and clears weights and
-                                any outline.
+                                <b>Edit vertices</b> and click to place points
+                                where you need them (like Spine). A uniform grid
+                                is optional and unbinds the mesh.
                             </div>
                         </div>
                     </details>

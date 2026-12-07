@@ -292,7 +292,7 @@ export function edgeKey(a: number, b: number): string {
 }
 
 /** true if segments ab and cd properly cross (share an interior point) */
-export function segmentsCross(
+function segmentsCross(
     ax: number,
     ay: number,
     bx: number,
@@ -317,7 +317,7 @@ export function segmentsCross(
     // proper intersection only (ignore shared endpoints)
     if (Math.abs(o1) < 1e-14 || Math.abs(o2) < 1e-14) return false;
     if (Math.abs(o3) < 1e-14 || Math.abs(o4) < 1e-14) return false;
-    return o1 > 0 !== o2 > 0 && o3 > 0 !== o4 > 0;
+    return (o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0);
 }
 
 /**
@@ -370,9 +370,6 @@ export function constrainedDelaunay(
         return found.length === 2 ? [found[0], found[1]] : null;
     };
 
-    // an edge that is itself a constraint must never be flipped away again
-    const protectedKeys = new Set(constraints.map(([a, b]) => edgeKey(a, b)));
-
     for (const [ca, cb] of constraints) {
         if (
             ca === cb ||
@@ -385,7 +382,7 @@ export function constrainedDelaunay(
             continue;
 
         // flip edges that cross the constraint until (ca,cb) is present or we give up
-        for (let guard = 0; guard < 256 && !hasEdge(ca, cb, tris); guard++) {
+        for (let guard = 0; guard < 64 && !hasEdge(ca, cb, tris); guard++) {
             let flipped = false;
             for (let t = 0; t < tris.length && !flipped; t += 3) {
                 const a = tris[t];
@@ -397,7 +394,6 @@ export function constrainedDelaunay(
                     [c, a],
                 ];
                 for (const [u, v] of edges) {
-                    if (protectedKeys.has(edgeKey(u, v))) continue;
                     if (
                         !segmentsCross(
                             pts[ca].x,
@@ -414,21 +410,6 @@ export function constrainedDelaunay(
                     const opp = opposites(u, v, tris);
                     if (!opp) continue;
                     const [p, q] = opp;
-                    // a flip is only valid when the quad u-p-v-q is convex, i.e. pq really crosses uv.
-                    // Otherwise it would fold a triangle over its neighbour: try another crossing edge first.
-                    if (
-                        !segmentsCross(
-                            pts[p].x,
-                            pts[p].y,
-                            pts[q].x,
-                            pts[q].y,
-                            pts[u].x,
-                            pts[u].y,
-                            pts[v].x,
-                            pts[v].y,
-                        )
-                    )
-                        continue;
                     // flip uv -> pq: replace the two triangles (u,v,p) and (u,v,q) with (p,q,u) and (p,q,v)
                     const next: number[] = [];
                     for (let i = 0; i < tris.length; i += 3) {
@@ -459,363 +440,6 @@ export function constrainedDelaunay(
         }
     }
     return tris;
-}
-
-// ---------------------------------------------------------------------------
-// Outline (hull) meshes, Spine-style
-// ---------------------------------------------------------------------------
-
-/** is the point inside the polygon (even-odd rule) */
-export function pointInPolygon(p: P2, poly: P2[]): boolean {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const a = poly[i];
-        const b = poly[j];
-        if (
-            a.y > p.y !== b.y > p.y &&
-            p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x
-        )
-            inside = !inside;
-    }
-    return inside;
-}
-
-/** true if two edges of the closed polygon cross each other (a figure-8, for example) */
-export function polygonSelfIntersects(poly: P2[]): boolean {
-    const n = poly.length;
-    if (n < 4) return false;
-    for (let i = 0; i < n; i++) {
-        const a = poly[i];
-        const b = poly[(i + 1) % n];
-        for (let j = i + 1; j < n; j++) {
-            if (j === i + 1 || (i === 0 && j === n - 1)) continue; // neighbours share a vertex
-            const c = poly[j];
-            const d = poly[(j + 1) % n];
-            if (segmentsCross(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y))
-                return true;
-        }
-    }
-    return false;
-}
-
-/** unsigned area of a polygon */
-export function polygonArea(poly: P2[]): number {
-    let a = 0;
-    for (let i = 0; i < poly.length; i++) {
-        const p = poly[i];
-        const q = poly[(i + 1) % poly.length];
-        a += p.x * q.y - q.x * p.y;
-    }
-    return Math.abs(a) / 2;
-}
-
-/**
- * Triangulate only the inside of an outline. `hull` lists the point indices around the outline in order.
- * The outline edges (and any extra forced edges) are kept, and every triangle whose centre lies outside
- * the outline is thrown away. Works for concave outlines too.
- */
-export function triangulateInHull(
-    pts: P2[],
-    hull: number[],
-    extra: [number, number][] = [],
-): number[] {
-    const ring = hull.map((i) => pts[i]);
-    const boundary: [number, number][] = hull.map((h, i) => [
-        h,
-        hull[(i + 1) % hull.length],
-    ]);
-    const tris = constrainedDelaunay(pts, [...boundary, ...extra]);
-    const out: number[] = [];
-    for (let t = 0; t < tris.length; t += 3) {
-        const A = pts[tris[t]];
-        const B = pts[tris[t + 1]];
-        const C = pts[tris[t + 2]];
-        const centre = { x: (A.x + B.x + C.x) / 3, y: (A.y + B.y + C.y) / 3 };
-        if (pointInPolygon(centre, ring))
-            out.push(tris[t], tris[t + 1], tris[t + 2]);
-    }
-    return out;
-}
-
-/**
- * What the "Generate" button does: from the outline the user drew, make the vertices of a mesh.
- *
- *  - every outline edge longer than the spacing gets extra vertices along it (`auto[i]` is true for those),
- *    so the border is as fine as the inside;
- *  - the inside is filled with an offset (hexagonal) lattice of points, which triangulates into
- *    nicely shaped, even triangles. Lattice points too close to the border are left out so no slivers form.
- *
- * `outline` is in unit space (-0.5..0.5); width / height are the rectangle's size in world units, so the
- * spacing is the same in x and y. `detail` is roughly how many vertices fit across the longest side.
- * The first `hullCount` returned points are the outline (in order), the rest are interior points.
- */
-export function generateHullMesh(
-    outline: P2[],
-    width: number,
-    height: number,
-    detail: number,
-): { points: P2[]; auto: boolean[]; hullCount: number } {
-    const W = Math.max(width, 1e-6);
-    const H = Math.max(height, 1e-6);
-    const s = Math.max(W, H) / Math.max(1, detail);
-    const px = outline.map((p) => ({ x: p.x * W, y: p.y * H }));
-
-    // the border: the user's points plus however many extra ones keep every gap <= s
-    const ring: P2[] = [];
-    const auto: boolean[] = [];
-    for (let i = 0; i < px.length; i++) {
-        const a = px[i];
-        const b = px[(i + 1) % px.length];
-        const k = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / s));
-        for (let j = 0; j < k; j++) {
-            const t = j / k;
-            ring.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-            auto.push(j > 0);
-        }
-    }
-
-    // the inside
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const p of ring) {
-        minX = Math.min(minX, p.x);
-        minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x);
-        maxY = Math.max(maxY, p.y);
-    }
-    const rowH = (s * Math.sqrt(3)) / 2;
-    const minGap = s * 0.6;
-    const inner: P2[] = [];
-    for (
-        let r = 0, y = minY + rowH / 2;
-        y < maxY && inner.length < 4000;
-        y += rowH, r++
-    ) {
-        for (let x = minX + (r % 2 ? s : s / 2); x < maxX; x += s) {
-            const p = { x, y };
-            if (!pointInPolygon(p, ring)) continue;
-            let near = Infinity;
-            for (let i = 0; i < ring.length && near >= minGap; i++) {
-                const a = ring[i];
-                const b = ring[(i + 1) % ring.length];
-                near = Math.min(near, distToSegment(x, y, a.x, a.y, b.x, b.y));
-            }
-            if (near >= minGap) inner.push(p);
-        }
-    }
-
-    const toUnit = (p: P2) => ({
-        x: Math.max(-0.5, Math.min(0.5, p.x / W)),
-        y: Math.max(-0.5, Math.min(0.5, p.y / H)),
-    });
-    return {
-        points: [...ring, ...inner].map(toUnit),
-        auto,
-        hullCount: ring.length,
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Bend zones: you choose where (and how softly) a joint bends
-// ---------------------------------------------------------------------------
-
-/** a bend zone with its world geometry worked out, ready to evaluate */
-export type ResolvedZone = {
-    /** the upper bone of the joint (stays rigid before the zone) */
-    parentId: string;
-    /** the lower bone of the joint (takes over after the zone) */
-    childId: string;
-    /** the joint (world): the zone sits here when center = 0 */
-    jx: number;
-    jy: number;
-    /** unit vector along the limb, from the upper bone towards the lower bone */
-    ax: number;
-    ay: number;
-    /** distance along that vector from the joint to the middle of the zone (+ = towards the lower bone) */
-    center: number;
-    /** how far the bend spreads, in world units */
-    width: number;
-    /** 0 = a straight ramp from one bone to the other, 1 = a smooth S-curve */
-    curve: number;
-};
-
-/** how far across the zone a world point is: 0 = fully the upper bone, 1 = fully the lower bone */
-export function zoneBlend(z: ResolvedZone, x: number, y: number): number {
-    const t = (x - z.jx) * z.ax + (y - z.jy) * z.ay - z.center;
-    const l = Math.max(0, Math.min(1, t / Math.max(z.width, 1e-6) + 0.5));
-    const smooth = l * l * (3 - 2 * l);
-    return l + (smooth - l) * Math.max(0, Math.min(1, z.curve));
-}
-
-/**
- * Put zones in chains, root joint first (shoulder -> elbow -> wrist ...): a zone follows another when its
- * upper bone is the other's lower bone. Anything that loops back is ignored.
- */
-export function buildBendChains(zones: ResolvedZone[]): ResolvedZone[][] {
-    const lower = new Set(zones.map((z) => z.childId));
-    const used = new Set<ResolvedZone>();
-    const chains: ResolvedZone[][] = [];
-    for (const root of zones.filter((z) => !lower.has(z.parentId))) {
-        const chain: ResolvedZone[] = [];
-        let cur: ResolvedZone | undefined = root;
-        while (cur && !used.has(cur)) {
-            used.add(cur);
-            chain.push(cur);
-            const id: string = cur.childId;
-            cur = zones.find((z) => z.parentId === id);
-        }
-        chains.push(chain);
-    }
-    return chains;
-}
-
-/**
- * Re-split the weight the chain's bones already share, according to the zones. For every point:
- *  - `mass` = the weight it currently gives to the bones of the chain; other bones' weights are not touched,
- *    so a hand or a torso bone keeps its pull;
- *  - before the first zone that mass is all the first bone, after the last zone all the last bone, and inside a
- *    zone it is blended: bone k gets (product of the earlier blends) x (1 - its own blend).
- * The mass does not change, so applying the same zones again gives the same result (you can drag the handles live).
- * A point with no weights at all counts as mass 1 when `emptyIsFull` (a mesh that was never weighted).
- */
-export function applyBendChain(
-    points: P2[],
-    current: Weight[][],
-    chain: ResolvedZone[],
-    emptyIsFull: boolean,
-): Weight[][] {
-    if (chain.length === 0) return current;
-    const ids = [chain[0].parentId, ...chain.map((z) => z.childId)];
-    return points.map((p, i) => {
-        const cur = current[i] ?? [];
-        let mass = 0;
-        const rest: Weight[] = [];
-        for (const w of cur) {
-            if (ids.includes(w.boneId)) mass += w.weight;
-            else rest.push(w);
-        }
-        let total = cur.reduce((s, w) => s + w.weight, 0);
-        if (cur.length === 0) {
-            if (!emptyIsFull) return cur;
-            mass = 1;
-            total = 1;
-        } else if (mass < 1e-9) return cur;
-
-        const out = [...rest];
-        let carry = 1;
-        chain.forEach((z, k) => {
-            const s = zoneBlend(z, p.x, p.y);
-            out.push({ boneId: ids[k], weight: mass * carry * (1 - s) });
-            carry *= s;
-        });
-        out.push({ boneId: ids[ids.length - 1], weight: mass * carry });
-
-        // keep the strongest few, and keep the total the vertex had (a leftover rigid share stays rigid)
-        const kept = out
-            .filter((w) => w.weight > 1e-3)
-            .sort((a, b) => b.weight - a.weight)
-            .slice(0, MAX_INFLUENCES);
-        const sum = kept.reduce((s, w) => s + w.weight, 0);
-        if (sum < 1e-9) return [];
-        return kept.map((w) => ({
-            boneId: w.boneId,
-            weight: (w.weight / sum) * total,
-        }));
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Hand-made faces (Godot-style): you pick the points of a quad, the triangles are worked out for you
-// ---------------------------------------------------------------------------
-
-/**
- * Split one polygon into triangles (ear clipping). Returns indices into `pts` (so a face's vertex numbers can be
- * mapped straight back). Works for triangles, quads (a convex quad is cut along its shorter diagonal, a dented
- * one along the diagonal that stays inside) and any simple polygon, concave ones too. A polygon that crosses
- * itself still gets a result (a fan), so nothing crashes mid-drag; the editor refuses such faces when you make them.
- */
-export function triangulatePolygon(pts: P2[]): number[] {
-    const n = pts.length;
-    if (n < 3) return [];
-    if (n === 3) return [0, 1, 2];
-
-    // work counter-clockwise
-    let area2 = 0;
-    for (let i = 0; i < n; i++) {
-        const a = pts[i];
-        const b = pts[(i + 1) % n];
-        area2 += a.x * b.y - b.x * a.y;
-    }
-    const idx = pts.map((_, i) => i);
-    if (area2 < 0) idx.reverse();
-    if (Math.abs(area2) < 1e-12) return fan(n);
-
-    const cross = (a: P2, b: P2, c: P2) =>
-        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    const inside = (p: P2, a: P2, b: P2, c: P2) =>
-        cross(a, b, p) >= -1e-12 &&
-        cross(b, c, p) >= -1e-12 &&
-        cross(c, a, p) >= -1e-12;
-
-    const out: number[] = [];
-    const ring = [...idx];
-    while (ring.length > 3) {
-        let best = -1;
-        let bestLen = Infinity;
-        for (let k = 0; k < ring.length; k++) {
-            const ia = ring[(k + ring.length - 1) % ring.length];
-            const ib = ring[k];
-            const ic = ring[(k + 1) % ring.length];
-            const a = pts[ia];
-            const b = pts[ib];
-            const c = pts[ic];
-            if (cross(a, b, c) <= 1e-12) continue; // a dent (or flat): not an ear
-            let ok = true;
-            for (const j of ring) {
-                if (j === ia || j === ib || j === ic) continue;
-                if (inside(pts[j], a, b, c)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) continue;
-            // of the ears, cut the one with the shortest new edge: nicer triangles, and the short diagonal of a quad
-            const len = Math.hypot(a.x - c.x, a.y - c.y);
-            if (len < bestLen) {
-                bestLen = len;
-                best = k;
-            }
-        }
-        if (best < 0) return fan(n); // not a simple polygon
-        const k = best;
-        out.push(
-            ring[(k + ring.length - 1) % ring.length],
-            ring[k],
-            ring[(k + 1) % ring.length],
-        );
-        ring.splice(k, 1);
-    }
-    out.push(ring[0], ring[1], ring[2]);
-    return out;
-}
-
-function fan(n: number): number[] {
-    const out: number[] = [];
-    for (let i = 1; i + 1 < n; i++) out.push(0, i, i + 1);
-    return out;
-}
-
-/** the triangles of every hand-made face. A face is a list of vertex indices in order around it. */
-export function triangulateFaces(pts: P2[], faces: number[][]): number[] {
-    const out: number[] = [];
-    for (const face of faces) {
-        if (face.length < 3 || face.some((i) => !pts[i])) continue;
-        const local = triangulatePolygon(face.map((i) => pts[i]));
-        for (const t of local) out.push(face[t]);
-    }
-    return out;
 }
 
 /**
