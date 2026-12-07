@@ -1,0 +1,809 @@
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index 845cad0..2395a9b 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -43,6 +43,7 @@ function MeshEditPanel() {
+     const detail = useMeshEditStore((s) => s.detail);
+     const notice = useMeshEditStore((s) => s.notice);
+     const zoneId = useMeshEditStore((s) => s.zone);
++    const autoQuad = useMeshEditStore((s) => s.autoQuad);
+     const posing = useObjectsStore((s) => s.mode) === "pose";
+     const { end, setTool, setBrush, setStrength, setPaint, setDetail } =
+         useMeshEditStore.getState();
+@@ -52,14 +53,14 @@ function MeshEditPanel() {
+ 
+     const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+     const tab = (
+-        id: "outline" | "weights" | "vertices" | "bend",
++        id: "outline" | "quads" | "weights" | "vertices" | "bend",
+         label: string,
+         disabled = false,
+     ) => (
+         <button
+             disabled={disabled}
+             title={disabled ? "Needs setup mode" : undefined}
+-            className={`flex-1 text-xs rounded px-2 py-1 text-white disabled:opacity-40 ${tool === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
++            className={`flex-1 whitespace-nowrap text-xs rounded px-2 py-1 text-white disabled:opacity-40 ${tool === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
+             onClick={() => setTool(id)}
+         >
+             {label}
+@@ -88,8 +89,9 @@ function MeshEditPanel() {
+                     Done
+                 </button>
+             </div>
+-            <div className="flex gap-1">
++            <div className="flex flex-wrap gap-1">
+                 {tab("outline", "Outline", posing)}
++                {tab("quads", "Quads")}
+                 {tab("vertices", "Vertices")}
+                 {tab("weights", "Weights")}
+                 {tab("bend", "Bend")}
+@@ -104,7 +106,55 @@ function MeshEditPanel() {
+                 </div>
+             )}
+ 
+-            {tool === "bend" ? (
++            {tool === "quads" ? (
++                <>
++                    <div className="text-[11px] text-[#878080]">
++                        Like Godot: click <b className="text-[#b5b0b0]">4 points</b>{" "}
++                        around a part and it becomes a quad, cut into two
++                        triangles for you. Click an existing point to reuse it,
++                        so neighbouring quads share edges (put a row of points
++                        right where a joint bends). Enter closes a triangle or
++                        polygon early, Backspace removes the last point, Esc
++                        cancels, Shift+click a face deletes it. Drag points in
++                        the Vertices tab.
++                    </div>
++                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
++                        <input
++                            type="checkbox"
++                            checked={autoQuad}
++                            onChange={(e) =>
++                                useMeshEditStore
++                                    .getState()
++                                    .setAutoQuad(e.target.checked)
++                            }
++                        />
++                        Make the face as soon as I place the 4th point
++                    </label>
++                    <div className="flex items-center justify-between gap-2">
++                        <div className="text-[11px] text-[#878080]">
++                            {target.manual
++                                ? `${target.faces.length} faces, ${target.vertices.length} points`
++                                : "Not started: your first face replaces the automatic mesh."}
++                        </div>
++                        <button
++                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
++                            title="Remove every point and face and start over (weights go too)"
++                            onClick={() => target.clearMesh()}
++                        >
++                            Clear mesh
++                        </button>
++                    </div>
++                    {notice && (
++                        <div className="text-[11px] text-[#ffb74d]">
++                            {notice}
++                        </div>
++                    )}
++                    <div className="text-[11px] text-[#878080]">
++                        Outline &amp; generate, the grid and Reset to corners
++                        replace hand-made faces with an automatic mesh.
++                    </div>
++                </>
++            ) : tool === "bend" ? (
+                 (() => {
+                     const { setZone, setNotice } = useMeshEditStore.getState();
+                     const size = Math.max(
+@@ -882,7 +932,18 @@ function Properties() {
+                         />
+                         Trim transparent areas
+                     </label>
+-                    <div className="col-span-2 flex gap-2 justify-end">
++                    <div className="col-span-2 flex flex-wrap gap-2 justify-end">
++                        <button
++                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-2 py-1"
++                            onClick={() =>
++                                useMeshEditStore
++                                    .getState()
++                                    .begin(mesh, "quads")
++                            }
++                            title="Click 4 points to make a quad, Godot style"
++                        >
++                            Quads
++                        </button>
+                         <button
+                             disabled={posing}
+                             className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-2 py-1 disabled:opacity-40"
+@@ -965,9 +1026,10 @@ function Properties() {
+                             </div>
+                             <div>
+                                 New meshes start with only the four corners. Use{" "}
+-                                <b>Outline &amp; generate</b> to draw around the
+-                                part you want (like Spine), or{" "}
+-                                <b>Edit vertices</b> to place points by hand. A
++                                <b>Quads</b> to build it by hand, quad by quad
++                                (like Godot), <b>Outline &amp; generate</b> to
++                                draw around the part you want (like Spine), or{" "}
++                                <b>Edit vertices</b> to place points. A
+                                 uniform grid is optional and clears weights and
+                                 any outline.
+                             </div>
+diff --git a/src/game/game-components/mesh-editor.ts b/src/game/game-components/mesh-editor.ts
+index 57b9259..dd301b5 100644
+--- a/src/game/game-components/mesh-editor.ts
++++ b/src/game/game-components/mesh-editor.ts
+@@ -5,7 +5,11 @@ import { useMeshEditStore, type MeshTool } from "../../store/mesh-edit-store";
+ import { useObjectsStore } from "../../store/object-store";
+ import { BoxSelect } from "./box-select";
+ import type { Mesh } from "./objects/objetcs/Mesh";
+-import { segmentsCross } from "./objects/objetcs/mesh-math";
++import {
++    polygonArea,
++    polygonSelfIntersects,
++    segmentsCross,
++} from "./objects/objetcs/mesh-math";
+ 
+ /** blue (0) -> cyan -> green -> yellow -> red (1) */
+ function heat(t: number): number {
+@@ -30,6 +34,10 @@ function heat(t: number): number {
+ /**
+  * Edits a mesh on the canvas (see mesh-edit-store for what is being edited):
+  *
++ *  quads tool:    Godot-style. Click four points to make a quad; it is cut into two triangles for you. Click an
++ *                 existing point to reuse it, so neighbouring quads share edges (put one right on a joint).
++ *                 Enter closes a triangle / polygon early, clicking the first point does too, Backspace removes
++ *                 the last point, Esc cancels, Shift+click a face deletes it.
+  *  outline tool:  click around the part of the picture you want as a mesh. Click the first point (or press Enter)
+  *                 to close the shape, Backspace removes the last point, Esc cancels the shape. Then press
+  *                 Generate in the panel to fill it with vertices and triangles.
+@@ -67,6 +75,9 @@ export class MeshEditor {
+     private pointer: { x: number; y: number } | null = null;
+     /** outline tool: the points of the shape being drawn (unit space), not part of the mesh until it is closed */
+     private draft: { x: number; y: number }[] = [];
++    /** quads tool: the points of the face being made. `idx` = an existing vertex, otherwise a new point (unit space). */
++    private quad: { idx?: number; x: number; y: number; wx: number; wy: number }[] =
++        [];
+     /** bend tool: the handle being dragged (centre of a zone, or one of its edges) */
+     private zoneDrag: { child: string; kind: "center" | "edge" } | null = null;
+     private prevGhost = false;
+@@ -119,7 +130,10 @@ export class MeshEditor {
+ 
+     private sync() {
+         const { target, tool } = useMeshEditStore.getState();
+-        if (tool !== this.tool) this.draft = [];
++        if (tool !== this.tool) {
++            this.draft = [];
++            this.quad = [];
++        }
+         this.tool = tool;
+         if (target !== this.mesh) {
+             this.exit();
+@@ -157,6 +171,7 @@ export class MeshEditor {
+         this.setGhost(this.prevGhost);
+         this.mesh = null;
+         this.draft = [];
++        this.quad = [];
+         this.zoneDrag = null;
+         this.painting = false;
+         this.dragging = -1;
+@@ -171,10 +186,20 @@ export class MeshEditor {
+         const store = useMeshEditStore.getState();
+         if (e.key === "Escape") {
+             // first Esc throws away a half-drawn outline, the next one leaves mesh editing
+-            if (this.draft.length > 0) {
++            if (this.draft.length > 0 || this.quad.length > 0) {
+                 this.draft = [];
++                this.quad = [];
+                 store.setNotice(null);
+             } else store.end();
++        } else if (this.tool === "quads" && this.quad.length > 0) {
++            if (e.key === "Enter") {
++                e.preventDefault();
++                this.closeQuad();
++            } else if (e.key === "Backspace") {
++                e.preventDefault();
++                this.quad.pop();
++                store.setNotice(null);
++            }
+         } else if (this.tool === "outline" && this.draft.length > 0) {
+             if (e.key === "Enter") {
+                 e.preventDefault();
+@@ -187,6 +212,75 @@ export class MeshEditor {
+         }
+     };
+ 
++    /** quads tool: a click adds a point to the face (an existing vertex if you click one, else a new point) */
++    private pressQuad(p: Input.Pointer, shift: boolean) {
++        const mesh = this.mesh;
++        if (!mesh) return;
++        const store = useMeshEditStore.getState();
++        // Shift+click deletes the face under the pointer
++        if (shift) {
++            const f = mesh.faceAt(p.worldX, p.worldY);
++            if (f >= 0) {
++                mesh.removeFace(f);
++                store.setNotice(null);
++            }
++            return;
++        }
++        const hit = mesh.vertexAt(p.worldX, p.worldY, 12 * Rect.ui);
++        if (hit >= 0) {
++            const at = this.quad.findIndex((q) => q.idx === hit);
++            if (at === 0 && this.quad.length >= 3) {
++                this.closeQuad(); // back on the first point: close the shape
++                return;
++            }
++            if (at >= 0) return; // already part of this face
++            const v = mesh.vertices[hit];
++            this.quad.push({ idx: hit, x: v.x, y: v.y, wx: p.worldX, wy: p.worldY });
++        } else {
++            const u = mesh.setupUnitAt(p.worldX, p.worldY);
++            if (!u) {
++                store.setNotice(
++                    "While posing, new points can only go on top of the mesh. Switch to setup mode to add points elsewhere.",
++                );
++                return;
++            }
++            this.quad.push({ x: u.x, y: u.y, wx: p.worldX, wy: p.worldY });
++        }
++        store.setNotice(null);
++        if (store.autoQuad && this.quad.length === 4) this.closeQuad();
++    }
++
++    /** make the face from the points clicked so far (new points become vertices now) */
++    private closeQuad() {
++        const mesh = this.mesh;
++        if (!mesh) return;
++        const store = useMeshEditStore.getState();
++        if (this.quad.length < 3) {
++            store.setNotice("A face needs at least 3 points.");
++            return;
++        }
++        const pts = this.quad.map((q) => ({ x: q.x, y: q.y }));
++        if (polygonArea(pts) < 1e-6 || polygonSelfIntersects(pts)) {
++            store.setNotice(
++                "Those points cross each other. Click them in order around the shape (Backspace removes the last one).",
++            );
++            this.quad.pop();
++            return;
++        }
++        mesh.startManual(); // before creating points, so an old outline can not refuse them
++        const ids = this.quad.map(
++            (q) => q.idx ?? mesh.addVertexUnit({ x: q.x, y: q.y }),
++        );
++        this.quad = [];
++        if (!mesh.addFace(ids)) {
++            store.setNotice(
++                "Could not make that face (two of its points are on top of each other, or it already exists).",
++            );
++            return;
++        }
++        store.setNotice(null);
++    }
++
+     /** turn the shape being drawn into the mesh outline */
+     private closeDraft() {
+         const mesh = this.mesh;
+@@ -255,6 +349,11 @@ export class MeshEditor {
+         // posing: a press on a bone / IK handle is for the bone (rotate it to test the weights), not for the brush
+         if (mesh.posed && over && over.length > 0) return;
+ 
++        if (this.tool === "quads") {
++            this.pressQuad(p, ev.shiftKey);
++            return;
++        }
++
+         if (this.tool === "outline") {
+             if (mesh.posed) {
+                 useMeshEditStore
+@@ -528,6 +627,69 @@ export class MeshEditor {
+             g.strokePath();
+         }
+ 
++        // hand-made faces: their borders, so the quads stand out from the triangles inside them
++        if (mesh.manual) {
++            g.lineStyle(1.5 * ui, 0x80deea, 0.9);
++            for (const f of mesh.faces) {
++                g.beginPath();
++                f.forEach((vi, k) => {
++                    const q = pts[vi];
++                    if (!q) return;
++                    if (k === 0) g.moveTo(q.x, q.y);
++                    else g.lineTo(q.x, q.y);
++                });
++                g.closePath();
++                g.strokePath();
++            }
++        }
++
++        // the face being made
++        if (this.tool === "quads" && this.quad.length > 0) {
++            const dp = this.quad.map((q) =>
++                q.idx !== undefined && mesh.vertices[q.idx]
++                    ? mesh.displayPoint(q.idx)
++                    : { x: q.wx, y: q.wy },
++            );
++            const closable =
++                dp.length >= 3 &&
++                !!this.pointer &&
++                Math.hypot(dp[0].x - this.pointer.x, dp[0].y - this.pointer.y) <=
++                    12 * ui;
++            if (dp.length >= 3) {
++                g.fillStyle(0xffeb3b, 0.15);
++                g.beginPath();
++                dp.forEach((q, k) => {
++                    if (k === 0) g.moveTo(q.x, q.y);
++                    else g.lineTo(q.x, q.y);
++                });
++                g.closePath();
++                g.fillPath();
++            }
++            g.lineStyle(2 * ui, 0xffeb3b, 1);
++            g.beginPath();
++            dp.forEach((q, k) => {
++                if (k === 0) g.moveTo(q.x, q.y);
++                else g.lineTo(q.x, q.y);
++            });
++            if (closable) g.lineTo(dp[0].x, dp[0].y);
++            g.strokePath();
++            if (this.pointer && !closable) {
++                const q = dp[dp.length - 1];
++                g.lineStyle(2 * ui, 0xffeb3b, 0.5);
++                g.beginPath();
++                g.moveTo(q.x, q.y);
++                g.lineTo(this.pointer.x, this.pointer.y);
++                g.strokePath();
++            }
++            dp.forEach((q, k) => {
++                const big = k === 0 && closable;
++                g.fillStyle(big ? 0xffffff : 0xffeb3b, 1);
++                g.fillCircle(q.x, q.y, (big ? 7 : 4.5) * ui);
++                g.lineStyle(1 * ui, 0x000000, 0.8);
++                g.strokeCircle(q.x, q.y, (big ? 7 : 4.5) * ui);
++            });
++        }
++
+         // the outline: the border of the mesh
+         if (mesh.hasHull) {
+             g.lineStyle(2 * ui, 0x66bb6a, 1);
+diff --git a/src/game/game-components/objects/objetcs/Mesh.ts b/src/game/game-components/objects/objetcs/Mesh.ts
+index a3b36a7..5c3b8e7 100644
+--- a/src/game/game-components/objects/objetcs/Mesh.ts
++++ b/src/game/game-components/objects/objetcs/Mesh.ts
+@@ -23,6 +23,7 @@ import {
+     smoothWeight,
+     snapUnit,
+     toBoneLocal,
++    triangulateFaces,
+     triangulateInHull,
+     type ResolvedZone,
+     type Weight,
+@@ -76,6 +77,9 @@ export type MeshState = RectState & {
+     hull: number[];
+     /** the bend zones (the weights they produced are saved with the vertices) */
+     zones: BendZone[];
++    /** hand-made faces (see Mesh.faces) and whether the mesh is made of them */
++    faces: number[][];
++    manual: boolean;
+ };
+ 
+ export type mesh_config = sprite_config & {
+@@ -135,6 +139,14 @@ export class Mesh extends Rect {
+     hull: number[] = [];
+     /** bend zones, see BendZone. They only decide how the upper / lower bone weights are split. */
+     zones: BendZone[] = [];
++    /**
++     * Hand-made faces (Godot-style): each is a list of vertex indices in order around it (a quad, usually).
++     * In manual mode the triangles come ONLY from these faces, cut up for you, and nothing is triangulated
++     * automatically, so you decide exactly where the edges (and the bends) go.
++     */
++    faces: number[][] = [];
++    /** manual mode: true once you start making faces (stays true even if you delete them all) */
++    manual = false;
+ 
+     /**
+      * The setup pose, remembered when pose mode starts. Vertices and weights always belong to the SETUP pose, so
+@@ -200,6 +212,8 @@ export class Mesh extends Rect {
+         this.vertices = verts.map((v) => ({ ...v, weights: [] }));
+         this.edges = [];
+         this.hull = [];
++        this.faces = [];
++        this.manual = false;
+         this.indices = this.trimmed(tris);
+         this.neighbors = null;
+         this.bound = false;
+@@ -384,10 +398,15 @@ export class Mesh extends Rect {
+                 a !== b,
+         );
+         this.hull = this.hull.filter((h) => h >= 0 && h < this.vertices.length);
+-        // with an outline the mesh covers only the inside of it (the outline is the user's cut, so no alpha trim)
+-        this.indices = this.hasHull
+-            ? triangulateInHull(this.vertices, this.hull, this.edges)
+-            : this.trimmed(constrainedDelaunay(this.vertices, this.edges));
++        this.faces = this.faces.filter((f) =>
++            f.every((k) => k >= 0 && k < this.vertices.length),
++        );
++        // manual mode: only your faces. With an outline: only its inside (the user's cut, so no alpha trim).
++        this.indices = this.manual
++            ? triangulateFaces(this.vertices, this.faces)
++            : this.hasHull
++              ? triangulateInHull(this.vertices, this.hull, this.edges)
++              : this.trimmed(constrainedDelaunay(this.vertices, this.edges));
+         this.neighbors = null;
+         if (this.posed) this.rebindAll(); // vertices may have been added / removed
+         this.rebuildGeometry();
+@@ -429,6 +448,8 @@ export class Mesh extends Rect {
+         }));
+         this.hull = pts.map((_, i) => i);
+         this.edges = [];
++        this.faces = [];
++        this.manual = false;
+         this.bound = false;
+         this.retriangulate();
+         return true;
+@@ -463,6 +484,8 @@ export class Mesh extends Rect {
+         }));
+         this.hull = Array.from({ length: gen.hullCount }, (_, i) => i);
+         this.edges = [];
++        this.faces = [];
++        this.manual = false;
+         this.bound = false;
+         this.retriangulate();
+         return true;
+@@ -572,10 +595,10 @@ export class Mesh extends Rect {
+         return best;
+     }
+ 
+-    /** the four picture corners are pinned, but only while there is no outline */
++    /** the four picture corners are pinned, but only while there is no outline and no hand-made faces */
+     isCornerVertex(i: number) {
+         const v = this.vertices[i];
+-        return !this.hasHull && !!v && isCorner(v.x, v.y);
++        return !this.hasHull && !this.manual && !!v && isCorner(v.x, v.y);
+     }
+ 
+     /**
+@@ -694,6 +717,17 @@ export class Mesh extends Rect {
+             : this.unitFromWorld(wx, wy);
+         if (!u) return -1;
+         if (Math.abs(u.x) > 0.5 + 1e-9 || Math.abs(u.y) > 0.5 + 1e-9) return -1;
++        const before = this.vertices.length;
++        const i = this.addVertexUnit(u);
++        if (i >= before) this.retriangulate();
++        return i;
++    }
++
++    /**
++     * Add a vertex at a unit-space point (it takes its weights from the triangle it lands in) without touching the
++     * triangles. Returns its index, an existing vertex's index if one is already there, or -1 (outside the outline).
++     */
++    addVertexUnit(u: { x: number; y: number }): number {
+         const p = snapUnit(u.x, u.y);
+         const near = this.vertices.findIndex(
+             (v) => Math.hypot(v.x - p.x, v.y - p.y) < 0.004,
+@@ -711,10 +745,125 @@ export class Mesh extends Rect {
+             v: p.y + 0.5,
+             weights,
+         });
+-        this.retriangulate();
+         return this.vertices.length - 1;
+     }
+ 
++    // ------------------------------------------------------------------
++    // Hand-made faces (Godot-style quads)
++    // ------------------------------------------------------------------
++
++    /**
++     * Start making faces by hand. A fresh mesh (just the four corners, nothing painted) is cleared so you start
++     * from nothing; a mesh that already has work in it keeps its triangles, as faces, so nothing disappears.
++     */
++    private ensureManual() {
++        if (this.manual) return;
++        const pristine =
++            this.vertices.length === 4 &&
++            !this.hasHull &&
++            !this.hasWeights &&
++            this.vertices.every((v) => isCorner(v.x, v.y));
++        if (pristine) {
++            this.vertices = [];
++            this.indices = [];
++            this.faces = [];
++        } else {
++            this.faces = [];
++            for (let t = 0; t < this.indices.length; t += 3)
++                this.faces.push([
++                    this.indices[t],
++                    this.indices[t + 1],
++                    this.indices[t + 2],
++                ]);
++        }
++        this.edges = [];
++        this.hull = [];
++        this.manual = true;
++    }
++
++    /** switch to hand-made faces now (see ensureManual); the editor calls this just before it creates points */
++    startManual() {
++        if (this.editable) this.ensureManual();
++    }
++
++    /**
++     * A point under the pointer as unit space in the SETUP pose, for placing new points: plain mapping in setup mode,
++     * through the triangle you are over while a pose is shown (null if you are not over the mesh then).
++     */
++    setupUnitAt(wx: number, wy: number): { x: number; y: number } | null {
++        const u = this.posed
++            ? this.setupUnitInMesh(wx, wy)
++            : this.unitFromWorld(wx, wy);
++        if (!u) return null;
++        return {
++            x: Math.max(-0.5, Math.min(0.5, u.x)),
++            y: Math.max(-0.5, Math.min(0.5, u.y)),
++        };
++    }
++
++    /**
++     * Make a face from vertices, listed in order around it. A quad is cut into two triangles for you (along its
++     * shorter diagonal), any other polygon is cut up too. Returns false if it is not a usable face (fewer than three
++     * different vertices, crosses itself, or has no area) or already exists.
++     */
++    addFace(ids: number[]): boolean {
++        if (!this.editable) return false;
++        if (
++            new Set(ids).size !== ids.length ||
++            ids.length < 3 ||
++            ids.some((i) => i < 0 || i >= this.vertices.length)
++        )
++            return false;
++        const ring = ids.map((i) => this.vertices[i]);
++        if (polygonArea(ring) < 1e-6 || polygonSelfIntersects(ring))
++            return false;
++        const key = [...ids].sort((a, b) => a - b).join(",");
++        if (
++            this.faces.some(
++                (f) => [...f].sort((a, b) => a - b).join(",") === key,
++            )
++        )
++            return false;
++        this.ensureManual();
++        this.faces.push([...ids]);
++        this.retriangulate();
++        this.onChange?.(this);
++        return true;
++    }
++
++    /** the topmost hand-made face under a world point (as you see it), or -1 */
++    faceAt(wx: number, wy: number): number {
++        const at = { x: wx, y: wy };
++        for (let f = this.faces.length - 1; f >= 0; f--) {
++            const ring = this.faces[f].map((k) => this.displayPoint(k));
++            if (ring.length >= 3 && pointInPolygon(at, ring)) return f;
++        }
++        return -1;
++    }
++
++    /** delete a face (its vertices stay) */
++    removeFace(f: number): boolean {
++        if (!this.editable || f < 0 || f >= this.faces.length) return false;
++        this.faces.splice(f, 1);
++        this.retriangulate();
++        this.onChange?.(this);
++        return true;
++    }
++
++    /** start over in manual mode with no vertices at all (the weights go with them) */
++    clearMesh() {
++        if (!this.editable) return;
++        this.vertices = [];
++        this.indices = [];
++        this.edges = [];
++        this.hull = [];
++        this.faces = [];
++        this.manual = true;
++        this.bound = false;
++        this.retriangulate();
++        this.onChange?.(this);
++    }
++
+     /**
+      * The weights a new vertex at unit point p should start with: its three triangle corners' weights mixed;
+      * outside every triangle, a copy of the nearest vertex's. Empty if the mesh has no weights.
+@@ -766,7 +915,17 @@ export class Mesh extends Rect {
+                 if (polygonSelfIntersects(rest.map((h) => this.vertices[h])))
+                     return false;
+             }
+-        } else if (this.vertices.length <= 4) return false;
++        } else if (!this.manual && this.vertices.length <= 4) return false;
++        // a vertex taken out of a face leaves a smaller face (a quad becomes a triangle); too small or crossing = gone
++        this.faces = this.faces
++            .map((f) => f.filter((k) => k !== i).map((k) => (k > i ? k - 1 : k)))
++            .filter(
++                (f) =>
++                    f.length >= 3 &&
++                    !polygonSelfIntersects(
++                        f.map((k) => this.vertices[k >= i ? k + 1 : k]),
++                    ),
++            );
+         this.hull = this.hull
+             .filter((h) => h !== i)
+             .map((h) => (h > i ? h - 1 : h));
+@@ -1212,6 +1371,8 @@ export class Mesh extends Rect {
+             edges: this.edges.map(([a, b]) => [a, b]),
+             hull: [...this.hull],
+             zones: this.zones.map((z) => ({ ...z })),
++            faces: this.faces.map((f) => [...f]),
++            manual: this.manual,
+         };
+     }
+ 
+@@ -1226,6 +1387,8 @@ export class Mesh extends Rect {
+             edges?: [number, number][];
+             hull?: number[];
+             zones?: BendZone[];
++            faces?: number[][];
++            manual?: boolean;
+         },
+     ) {
+         super.restore(s); // this also gives the rectangle a fill again...
+@@ -1247,6 +1410,8 @@ export class Mesh extends Rect {
+             this.edges = (s.edges ?? []).map(([a, b]) => [a, b]);
+             this.hull = [...(s.hull ?? [])];
+             this.zones = (s.zones ?? []).map((z) => ({ ...z }));
++            this.faces = (s.faces ?? []).map((f) => [...f]);
++            this.manual = s.manual ?? false;
+             this.neighbors = null;
+             this.rebuildGeometry();
+         }
+diff --git a/src/game/game-components/objects/objetcs/mesh-math.ts b/src/game/game-components/objects/objetcs/mesh-math.ts
+index cf84ade..9876c74 100644
+--- a/src/game/game-components/objects/objetcs/mesh-math.ts
++++ b/src/game/game-components/objects/objetcs/mesh-math.ts
+@@ -703,6 +703,98 @@ export function applyBendChain(
+     });
+ }
+ 
++// ---------------------------------------------------------------------------
++// Hand-made faces (Godot-style): you pick the points of a quad, the triangles are worked out for you
++// ---------------------------------------------------------------------------
++
++/**
++ * Split one polygon into triangles (ear clipping). Returns indices into `pts` (so a face's vertex numbers can be
++ * mapped straight back). Works for triangles, quads (a convex quad is cut along its shorter diagonal, a dented
++ * one along the diagonal that stays inside) and any simple polygon, concave ones too. A polygon that crosses
++ * itself still gets a result (a fan), so nothing crashes mid-drag; the editor refuses such faces when you make them.
++ */
++export function triangulatePolygon(pts: P2[]): number[] {
++    const n = pts.length;
++    if (n < 3) return [];
++    if (n === 3) return [0, 1, 2];
++
++    // work counter-clockwise
++    let area2 = 0;
++    for (let i = 0; i < n; i++) {
++        const a = pts[i];
++        const b = pts[(i + 1) % n];
++        area2 += a.x * b.y - b.x * a.y;
++    }
++    const idx = pts.map((_, i) => i);
++    if (area2 < 0) idx.reverse();
++    if (Math.abs(area2) < 1e-12) return fan(n);
++
++    const cross = (a: P2, b: P2, c: P2) =>
++        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
++    const inside = (p: P2, a: P2, b: P2, c: P2) =>
++        cross(a, b, p) >= -1e-12 &&
++        cross(b, c, p) >= -1e-12 &&
++        cross(c, a, p) >= -1e-12;
++
++    const out: number[] = [];
++    const ring = [...idx];
++    while (ring.length > 3) {
++        let best = -1;
++        let bestLen = Infinity;
++        for (let k = 0; k < ring.length; k++) {
++            const ia = ring[(k + ring.length - 1) % ring.length];
++            const ib = ring[k];
++            const ic = ring[(k + 1) % ring.length];
++            const a = pts[ia];
++            const b = pts[ib];
++            const c = pts[ic];
++            if (cross(a, b, c) <= 1e-12) continue; // a dent (or flat): not an ear
++            let ok = true;
++            for (const j of ring) {
++                if (j === ia || j === ib || j === ic) continue;
++                if (inside(pts[j], a, b, c)) {
++                    ok = false;
++                    break;
++                }
++            }
++            if (!ok) continue;
++            // of the ears, cut the one with the shortest new edge: nicer triangles, and the short diagonal of a quad
++            const len = Math.hypot(a.x - c.x, a.y - c.y);
++            if (len < bestLen) {
++                bestLen = len;
++                best = k;
++            }
++        }
++        if (best < 0) return fan(n); // not a simple polygon
++        const k = best;
++        out.push(
++            ring[(k + ring.length - 1) % ring.length],
++            ring[k],
++            ring[(k + 1) % ring.length],
++        );
++        ring.splice(k, 1);
++    }
++    out.push(ring[0], ring[1], ring[2]);
++    return out;
++}
++
++function fan(n: number): number[] {
++    const out: number[] = [];
++    for (let i = 1; i + 1 < n; i++) out.push(0, i, i + 1);
++    return out;
++}
++
++/** the triangles of every hand-made face. A face is a list of vertex indices in order around it. */
++export function triangulateFaces(pts: P2[], faces: number[][]): number[] {
++    const out: number[] = [];
++    for (const face of faces) {
++        if (face.length < 3 || face.some((i) => !pts[i])) continue;
++        const local = triangulatePolygon(face.map((i) => pts[i]));
++        for (const t of local) out.push(face[t]);
++    }
++    return out;
++}
++
+ /**
+  * Drop the triangles that only cover see-through parts of the picture.
+  * A triangle stays if any of a small lattice of sample points inside it is opaque (`opaque` gets unit-space x, y).
+diff --git a/src/store/mesh-edit-store.ts b/src/store/mesh-edit-store.ts
+index c9d29c6..7b037cd 100644
+--- a/src/store/mesh-edit-store.ts
++++ b/src/store/mesh-edit-store.ts
+@@ -4,7 +4,12 @@ import type {
+     PaintMode,
+ } from "../game/game-components/objects/objetcs/Mesh";
+ 
+-export type MeshTool = "outline" | "vertices" | "weights" | "bend";
++export type MeshTool =
++    | "outline"
++    | "quads"
++    | "vertices"
++    | "weights"
++    | "bend";
+ 
+ /** the mesh that is being edited on the canvas, and the settings of the tools */
+ type mesh_edit_store_type = {
+@@ -22,6 +27,8 @@ type mesh_edit_store_type = {
+     notice: string | null;
+     /** bend tool: the zone being edited (the id of its lower bone) */
+     zone: string | null;
++    /** quads tool: make the face as soon as the fourth point is placed */
++    autoQuad: boolean;
+ 
+     begin: (mesh: Mesh, tool: MeshTool) => void;
+     end: () => void;
+@@ -32,6 +39,7 @@ type mesh_edit_store_type = {
+     setDetail: (n: number) => void;
+     setNotice: (text: string | null) => void;
+     setZone: (child: string | null) => void;
++    setAutoQuad: (on: boolean) => void;
+ };
+ 
+ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+@@ -43,6 +51,7 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+     detail: 10,
+     notice: null,
+     zone: null,
++    autoQuad: true,
+ 
+     begin: (mesh, tool) =>
+         set({ target: mesh, tool, notice: null, zone: null }),
+@@ -54,4 +63,5 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+     setDetail: (n) => set({ detail: Math.max(2, Math.min(40, Math.round(n))) }),
+     setNotice: (notice) => set({ notice }),
+     setZone: (zone) => set({ zone }),
++    setAutoQuad: (autoQuad) => set({ autoQuad }),
+ }));

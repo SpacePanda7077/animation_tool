@@ -1,0 +1,150 @@
+diff a/src/game/game-components/mesh-editor.ts b/src/game/game-components/mesh-editor.ts	(rejected hunks)
+@@ -1,42 +1,20 @@
+ import type { Scene, GameObjects, Input } from "phaser";
+ import { Bone } from "./objects/objetcs/Bone";
+ import { Rect } from "./objects/objetcs/Rect";
+-import { useMeshEditStore, type MeshTool } from "../../store/mesh-edit-store";
++import { useMeshEditStore } from "../../store/mesh-edit-store";
+ import { useObjectsStore } from "../../store/object-store";
+ import { BoxSelect } from "./box-select";
+ import type { Mesh } from "./objects/objetcs/Mesh";
+ 
+-/** blue (0) -> cyan -> green -> yellow -> red (1) */
+-function heat(t: number): number {
+-    const h = (1 - Math.max(0, Math.min(1, t))) * 4; // 0..4
+-    const seg = Math.floor(h);
+-    const f = h - seg;
+-    const [r, g, b] =
+-        seg === 0
+-            ? [1, f, 0]
+-            : seg === 1
+-              ? [1 - f, 1, 0]
+-              : seg === 2
+-                ? [0, 1, f]
+-                : [0, 1 - f, 1];
+-    return (
+-        (Math.round(r * 255) << 16) |
+-        (Math.round(g * 255) << 8) |
+-        Math.round(b * 255)
+-    );
+-}
+-
+ /**
+- * Edits a mesh on the canvas (see mesh-edit-store for what is being edited):
+- *
+- *  vertices tool:
++ * Edits the vertices of a mesh on the canvas (see mesh-edit-store for what is being edited):
+  *    - drag a vertex to move it
+  *    - click an empty spot to add one
+  *    - Shift + click a vertex to delete it
+  *    - Ctrl + drag from one vertex to another to create a forced edge (orange)
+  *    - Shift + click near an edge to delete it
+- *  weights tool:  paint with the brush. It paints the active bone (pick it in the layers list). Alt flips
+- *                 add / remove while you hold it.
++ *
++ * (Weights are not edited here: a mesh follows a bendy chain automatically, see Mesh.bindToChain.)
+  *
+  * While it runs, bones, IK handles and every rectangle stop catching the mouse (so you can't drag them by accident)
+  * and box select is off. Esc, pose mode or deleting the mesh ends it.
+@@ -93,8 +69,7 @@ export class MeshEditor {
+     }
+ 
+     private sync() {
+-        const { target, tool } = useMeshEditStore.getState();
+-        this.tool = tool;
++        const { target } = useMeshEditStore.getState();
+         if (target !== this.mesh) {
+             this.exit();
+             if (target) this.enter(target);
+@@ -129,7 +104,6 @@ export class MeshEditor {
+         Bone.selectionLocked = false;
+         this.setGhost(this.prevGhost);
+         this.mesh = null;
+-        this.painting = false;
+         this.dragging = -1;
+         this.linking = -1;
+         this.gfx.clear();
+@@ -150,12 +124,6 @@ export class MeshEditor {
+         this.pointer = { x: p.worldX, y: p.worldY };
+         const ev = p.event as MouseEvent;
+ 
+-        if (this.tool === "weights") {
+-            this.painting = true;
+-            this.dab(p);
+-            return;
+-        }
+-
+         const hit = mesh.vertexAt(p.worldX, p.worldY, 10 * Rect.ui);
+         if (hit >= 0) {
+             if (ev.shiftKey) {
+@@ -224,30 +192,6 @@ export class MeshEditor {
+         this.dragging = -1;
+         this.linking = -1;
+         this.moved = false;
+-        this.painting = false;
+-    }
+-
+-    private dab(p: Input.Pointer) {
+-        const bone = Bone.active;
+-        const mesh = this.mesh;
+-        if (!mesh || !bone || !bone.alive) return;
+-        const { brush, strength, paint } = useMeshEditStore.getState();
+-        const alt = (p.event as MouseEvent).altKey;
+-        const mode = alt
+-            ? paint === "add"
+-                ? "remove"
+-                : paint === "remove"
+-                  ? "add"
+-                  : paint
+-            : paint;
+-        mesh.paintAt(
+-            p.worldX,
+-            p.worldY,
+-            brush * Rect.ui,
+-            bone.id,
+-            mode,
+-            strength,
+-        );
+     }
+ 
+     // ------------------------------------------------------------------ overlay
+@@ -297,28 +241,18 @@ export class MeshEditor {
+         }
+ 
+         // vertices
+-        const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+-        const hover =
+-            this.tool === "vertices" && this.pointer
+-                ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
+-                : -1;
++        const hover = this.pointer
++            ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
++            : -1;
+         pts.forEach((p, i) => {
+-            let color: number;
+-            if (this.tool === "weights") {
+-                const v = mesh.vertices[i];
+-                color =
+-                    !bone || v.weights.length === 0
+-                        ? 0x555555
+-                        : heat(mesh.weightOf(i, bone.id));
+-            } else
+-                color =
+-                    i === this.linking
+-                        ? 0xff9800
+-                        : mesh.isCornerVertex(i)
+-                          ? 0xffb300
+-                          : i === hover
+-                            ? 0xffffff
+-                            : 0x4fc3f7;
++            const color =
++                i === this.linking
++                    ? 0xff9800
++                    : mesh.isCornerVertex(i)
++                      ? 0xffb300
++                      : i === hover
++                        ? 0xffffff
++                        : 0x4fc3f7;
+             g.fillStyle(color, 1);
+             g.fillCircle(
+                 p.x,

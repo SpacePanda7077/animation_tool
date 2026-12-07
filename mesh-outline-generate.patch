@@ -1,0 +1,997 @@
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index c3e6845..0ec654e 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -40,14 +40,16 @@ function MeshEditPanel() {
+     const brush = useMeshEditStore((s) => s.brush);
+     const strength = useMeshEditStore((s) => s.strength);
+     const paint = useMeshEditStore((s) => s.paint);
+-    const { end, setTool, setBrush, setStrength, setPaint } =
++    const detail = useMeshEditStore((s) => s.detail);
++    const notice = useMeshEditStore((s) => s.notice);
++    const { end, setTool, setBrush, setStrength, setPaint, setDetail } =
+         useMeshEditStore.getState();
+     useObjectsStore((s) => s.version); // weights / vertices change -> refresh
+     useObjectsStore((s) => s.selected); // the active bone changes with the selection
+     if (!target) return null;
+ 
+     const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+-    const tab = (id: "weights" | "vertices", label: string) => (
++    const tab = (id: "outline" | "weights" | "vertices", label: string) => (
+         <button
+             className={`flex-1 text-xs rounded px-2 py-1 text-white ${tool === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
+             onClick={() => setTool(id)}
+@@ -79,11 +81,63 @@ function MeshEditPanel() {
+                 </button>
+             </div>
+             <div className="flex gap-1">
+-                {tab("weights", "Paint weights")}
+-                {tab("vertices", "Edit vertices")}
++                {tab("outline", "Outline")}
++                {tab("vertices", "Vertices")}
++                {tab("weights", "Weights")}
+             </div>
+ 
+-            {tool === "weights" ? (
++            {tool === "outline" ? (
++                <>
++                    <div className="text-[11px] text-[#878080]">
++                        <b className="text-[#b5b0b0]">1.</b> Click around the
++                        part of the picture you want, point by point. Click the
++                        first point (or press Enter) to close the shape.{" "}
++                        <b className="text-[#b5b0b0]">2.</b> Press Generate.
++                    </div>
++                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
++                        <span className="w-14">Detail</span>
++                        <input
++                            type="range"
++                            min={2}
++                            max={40}
++                            value={detail}
++                            onChange={(e) => setDetail(Number(e.target.value))}
++                            className="flex-1"
++                        />
++                        <span className="w-8 text-right text-white">
++                            {detail}
++                        </span>
++                    </label>
++                    <div className="flex gap-2 justify-end">
++                        <button
++                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
++                            disabled={!target.hasHull}
++                            onClick={() => target.resetToCorners()}
++                            title="Remove the outline and every vertex, back to the four corners"
++                        >
++                            Clear outline
++                        </button>
++                        <button
++                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-3 py-1 disabled:opacity-40"
++                            disabled={!target.hasHull}
++                            onClick={() => target.generate(detail)}
++                            title="Fill the outline with vertices and triangles"
++                        >
++                            Generate
++                        </button>
++                    </div>
++                    {notice && (
++                        <div className="text-[11px] text-[#ffb74d]">
++                            {notice}
++                        </div>
++                    )}
++                    <div className="text-[11px] text-[#878080]">
++                        {target.hasHull
++                            ? `Outline: ${target.hull.length} points, ${target.vertices.length} vertices. Detail = about how many vertices fit across the longest side; Generate again to change it (your outline points are kept). Weights you painted are carried over. Drawing a new outline replaces this one. Fine-tune in the Vertices tab.`
++                            : "Backspace removes the last point, Esc cancels the shape."}
++                    </div>
++                </>
++            ) : tool === "weights" ? (
+                 <>
+                     <div className="text-xs text-[#b5b0b0]">
+                         Painting:{" "}
+@@ -158,9 +212,11 @@ function MeshEditPanel() {
+                         <input
+                             type="checkbox"
+                             checked={target.trim}
++                            disabled={target.hasHull}
+                             onChange={(e) => target.setTrim(e.target.checked)}
+                         />
+                         Trim transparent areas
++                        {target.hasHull ? " (not used with an outline)" : ""}
+                     </label>
+                     <div className="flex gap-2 justify-end">
+                         <button
+@@ -172,11 +228,12 @@ function MeshEditPanel() {
+                         </button>
+                     </div>
+                     <div className="text-[11px] text-[#878080]">
+-                        Place vertices only where you need them (like Spine).
+-                        Click empty space to add, drag to move, Shift+click to
+-                        delete. Ctrl+drag between vertices to force an edge
+-                        (orange). Shift+click an edge to remove it. The four
+-                        corner dots stay put.
++                        Click empty space to add a vertex, drag to move,
++                        Shift+click to delete. Ctrl+drag between vertices to
++                        force an edge (orange). Shift+click an edge to remove
++                        it. With an outline, points stay inside it (green
++                        points are the outline); without one the four corner
++                        dots stay put.
+                     </div>
+                 </>
+             )}
+@@ -651,12 +708,24 @@ function Properties() {
+                         <input
+                             type="checkbox"
+                             checked={mesh.trim}
+-                            disabled={posing}
++                            disabled={posing || mesh.hasHull}
+                             onChange={(e) => mesh.setTrim(e.target.checked)}
+                         />
+                         Trim transparent areas
+                     </label>
+                     <div className="col-span-2 flex gap-2 justify-end">
++                        <button
++                            disabled={posing}
++                            className="text-xs rounded bg-[#4a7c59] hover:bg-[#5a9a6c] text-white px-2 py-1 disabled:opacity-40"
++                            onClick={() =>
++                                useMeshEditStore
++                                    .getState()
++                                    .begin(mesh, "outline")
++                            }
++                            title="Draw around the part you want, then Generate"
++                        >
++                            Outline &amp; generate
++                        </button>
+                         <button
+                             disabled={posing}
+                             className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+@@ -730,9 +799,11 @@ function Properties() {
+                             </div>
+                             <div>
+                                 New meshes start with only the four corners. Use{" "}
+-                                <b>Edit vertices</b> and click to place points
+-                                where you need them (like Spine). A uniform grid
+-                                is optional and clears weights.
++                                <b>Outline &amp; generate</b> to draw around the
++                                part you want (like Spine), or{" "}
++                                <b>Edit vertices</b> to place points by hand. A
++                                uniform grid is optional and clears weights and
++                                any outline.
+                             </div>
+                         </div>
+                     </details>
+diff --git a/src/game/game-components/mesh-editor.ts b/src/game/game-components/mesh-editor.ts
+index 6259e3c..a7c1f33 100644
+--- a/src/game/game-components/mesh-editor.ts
++++ b/src/game/game-components/mesh-editor.ts
+@@ -5,6 +5,7 @@ import { useMeshEditStore, type MeshTool } from "../../store/mesh-edit-store";
+ import { useObjectsStore } from "../../store/object-store";
+ import { BoxSelect } from "./box-select";
+ import type { Mesh } from "./objects/objetcs/Mesh";
++import { segmentsCross } from "./objects/objetcs/mesh-math";
+ 
+ /** blue (0) -> cyan -> green -> yellow -> red (1) */
+ function heat(t: number): number {
+@@ -29,6 +30,9 @@ function heat(t: number): number {
+ /**
+  * Edits a mesh on the canvas (see mesh-edit-store for what is being edited):
+  *
++ *  outline tool:  click around the part of the picture you want as a mesh. Click the first point (or press Enter)
++ *                 to close the shape, Backspace removes the last point, Esc cancels the shape. Then press
++ *                 Generate in the panel to fill it with vertices and triangles.
+  *  vertices tool:
+  *    - drag a vertex to move it
+  *    - click an empty spot to add one
+@@ -52,6 +56,8 @@ export class MeshEditor {
+     /** Ctrl+drag: vertex we started from when drawing a forced edge */
+     private linking = -1;
+     private pointer: { x: number; y: number } | null = null;
++    /** outline tool: the points of the shape being drawn (unit space), not part of the mesh until it is closed */
++    private draft: { x: number; y: number }[] = [];
+     private prevGhost = false;
+     private disabled: Rect[] = [];
+     private unsub: () => void;
+@@ -94,6 +100,7 @@ export class MeshEditor {
+ 
+     private sync() {
+         const { target, tool } = useMeshEditStore.getState();
++        if (tool !== this.tool) this.draft = [];
+         this.tool = tool;
+         if (target !== this.mesh) {
+             this.exit();
+@@ -129,6 +136,7 @@ export class MeshEditor {
+         Bone.selectionLocked = false;
+         this.setGhost(this.prevGhost);
+         this.mesh = null;
++        this.draft = [];
+         this.painting = false;
+         this.dragging = -1;
+         this.linking = -1;
+@@ -136,12 +144,85 @@ export class MeshEditor {
+     }
+ 
+     private onKey = (e: KeyboardEvent) => {
+-        if (!this.mesh || e.key !== "Escape") return;
++        if (!this.mesh) return;
+         const t = e.target as HTMLElement | null;
+         if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
+-        useMeshEditStore.getState().end();
++        const store = useMeshEditStore.getState();
++        if (e.key === "Escape") {
++            // first Esc throws away a half-drawn outline, the next one leaves mesh editing
++            if (this.draft.length > 0) {
++                this.draft = [];
++                store.setNotice(null);
++            } else store.end();
++        } else if (this.tool === "outline" && this.draft.length > 0) {
++            if (e.key === "Enter") {
++                e.preventDefault();
++                this.closeDraft();
++            } else if (e.key === "Backspace") {
++                e.preventDefault();
++                this.draft.pop();
++                store.setNotice(null);
++            }
++        }
+     };
+ 
++    /** turn the shape being drawn into the mesh outline */
++    private closeDraft() {
++        const mesh = this.mesh;
++        const store = useMeshEditStore.getState();
++        if (!mesh) return;
++        if (this.draft.length < 3) {
++            store.setNotice("An outline needs at least 3 points.");
++            return;
++        }
++        if (!mesh.setHull(this.draft)) {
++            store.setNotice(
++                "That outline crosses itself or is too small. Backspace removes the last point.",
++            );
++            return;
++        }
++        this.draft = [];
++        store.setNotice(null);
++    }
++
++    /** add a point to the shape being drawn (refuses a point whose line would cross the shape) */
++    private addDraftPoint(wx: number, wy: number) {
++        const mesh = this.mesh;
++        if (!mesh) return;
++        const store = useMeshEditStore.getState();
++        const u = mesh.unitFromWorld(wx, wy);
++        const p = {
++            x: Math.max(-0.5, Math.min(0.5, u.x)),
++            y: Math.max(-0.5, Math.min(0.5, u.y)),
++        };
++        const d = this.draft;
++        const last = d[d.length - 1];
++        if (last && Math.hypot(last.x - p.x, last.y - p.y) < 0.004) return;
++        // the new line (last -> p) must not cross the earlier ones
++        if (last) {
++            for (let i = 0; i + 1 < d.length - 1; i++) {
++                if (
++                    segmentsCross(
++                        last.x,
++                        last.y,
++                        p.x,
++                        p.y,
++                        d[i].x,
++                        d[i].y,
++                        d[i + 1].x,
++                        d[i + 1].y,
++                    )
++                ) {
++                    store.setNotice("That line would cross the outline.");
++                    return;
++                }
++            }
++        }
++        // (the closing line is checked when the shape is closed, see Mesh.setHull)
++        store.setNotice(null);
++        d.push(p);
++    }
++
+     // ------------------------------------------------------------------ pointer
+ 
+     private onDown(p: Input.Pointer) {
+@@ -150,6 +231,19 @@ export class MeshEditor {
+         this.pointer = { x: p.worldX, y: p.worldY };
+         const ev = p.event as MouseEvent;
+ 
++        if (this.tool === "outline") {
++            // clicking the first point closes the shape
++            if (this.draft.length >= 3) {
++                const f = mesh.rigidPoint(this.draft[0]);
++                if (Math.hypot(f.x - p.worldX, f.y - p.worldY) <= 12 * Rect.ui) {
++                    this.closeDraft();
++                    return;
++                }
++            }
++            this.addDraftPoint(p.worldX, p.worldY);
++            return;
++        }
++
+         if (this.tool === "weights") {
+             this.painting = true;
+             this.dab(p);
+@@ -274,6 +368,20 @@ export class MeshEditor {
+             g.strokePath();
+         }
+ 
++        // the outline: the border of the mesh
++        if (mesh.hasHull) {
++            g.lineStyle(2 * ui, 0x66bb6a, 1);
++            g.beginPath();
++            mesh.hull.forEach((vi, k) => {
++                const q = pts[vi];
++                if (!q) return;
++                if (k === 0) g.moveTo(q.x, q.y);
++                else g.lineTo(q.x, q.y);
++            });
++            g.closePath();
++            g.strokePath();
++        }
++
+         // forced edges (Spine-style orange)
+         g.lineStyle(2 * ui, 0xff9800, 1);
+         for (const [a, b] of mesh.edges) {
+@@ -296,6 +404,39 @@ export class MeshEditor {
+             g.strokePath();
+         }
+ 
++        // the outline being drawn
++        if (this.tool === "outline" && this.draft.length > 0) {
++            const dp = this.draft.map((q) => mesh.rigidPoint(q));
++            const closable =
++                dp.length >= 3 &&
++                !!this.pointer &&
++                Math.hypot(dp[0].x - this.pointer.x, dp[0].y - this.pointer.y) <=
++                    12 * ui;
++            g.lineStyle(2 * ui, 0xffeb3b, 1);
++            g.beginPath();
++            dp.forEach((q, k) => {
++                if (k === 0) g.moveTo(q.x, q.y);
++                else g.lineTo(q.x, q.y);
++            });
++            if (closable) g.lineTo(dp[0].x, dp[0].y);
++            g.strokePath();
++            if (this.pointer && !closable) {
++                const q = dp[dp.length - 1];
++                g.lineStyle(2 * ui, 0xffeb3b, 0.5);
++                g.beginPath();
++                g.moveTo(q.x, q.y);
++                g.lineTo(this.pointer.x, this.pointer.y);
++                g.strokePath();
++            }
++            dp.forEach((q, k) => {
++                const big = k === 0 && closable;
++                g.fillStyle(big ? 0xffffff : 0xffeb3b, 1);
++                g.fillCircle(q.x, q.y, (big ? 7 : 4.5) * ui);
++                g.lineStyle(1 * ui, 0x000000, 0.8);
++                g.strokeCircle(q.x, q.y, (big ? 7 : 4.5) * ui);
++            });
++        }
++
+         // vertices
+         const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+         const hover =
+@@ -318,7 +459,9 @@ export class MeshEditor {
+                           ? 0xffb300
+                           : i === hover
+                             ? 0xffffff
+-                            : 0x4fc3f7;
++                            : mesh.isHullVertex(i)
++                              ? 0x81c784
++                              : 0x4fc3f7;
+             g.fillStyle(color, 1);
+             g.fillCircle(
+                 p.x,
+diff --git a/src/game/game-components/objects/objetcs/Mesh.ts b/src/game/game-components/objects/objetcs/Mesh.ts
+index 73ea6d5..a9d85bf 100644
+--- a/src/game/game-components/objects/objetcs/Mesh.ts
++++ b/src/game/game-components/objects/objetcs/Mesh.ts
+@@ -8,15 +8,20 @@ import {
+     barycentric,
+     constrainedDelaunay,
+     edgeKey,
++    generateHullMesh,
+     isCorner,
+     keepOpaqueTriangles,
+     makeGrid,
+     mixWeights,
+     neighborLists,
+     paintWeight,
++    pointInPolygon,
++    polygonArea,
++    polygonSelfIntersects,
+     smoothWeight,
+     snapUnit,
+     toBoneLocal,
++    triangulateInHull,
+     type Weight,
+ } from "./mesh-math";
+ 
+@@ -33,6 +38,8 @@ export type MeshVertex = {
+     u: number;
+     v: number;
+     weights: VertexWeight[];
++    /** an outline vertex that Generate added along an outline edge (the ones you drew have no flag). Generate rebuilds these. */
++    auto?: boolean;
+ };
+ 
+ export type MeshState = RectState & {
+@@ -46,6 +53,8 @@ export type MeshState = RectState & {
+     indices: number[];
+     /** forced edges [a, b] vertex indices (Spine-style); triangulation will not cross them */
+     edges: [number, number][];
++    /** the outline: vertex indices in order around the shape. Empty = no outline (plain rectangle mesh). */
++    hull: number[];
+ };
+ 
+ export type mesh_config = sprite_config & {
+@@ -98,6 +107,11 @@ export class Mesh extends Rect {
+     indices: number[] = [];
+     /** forced edges (Spine-style orange lines); triangulation will not cross them */
+     edges: [number, number][] = [];
++    /**
++     * The outline (Spine's "hull"): vertex indices in order around the shape you drew. When it has 3 or more
++     * vertices the mesh only covers the inside of it, and the four-corner rule no longer applies.
++     */
++    hull: number[] = [];
+ 
+     /** pose mode: per vertex, per weight, the bone and the vertex in that bone's frame at bind time */
+     private bound = false;
+@@ -144,6 +158,7 @@ export class Mesh extends Rect {
+         const { verts, tris } = makeGrid(this.cols, this.rows);
+         this.vertices = verts.map((v) => ({ ...v, weights: [] }));
+         this.edges = [];
++        this.hull = [];
+         this.indices = this.trimmed(tris);
+         this.neighbors = null;
+         this.bound = false;
+@@ -164,7 +179,7 @@ export class Mesh extends Rect {
+     }
+ 
+     /**
+-     * Throw away every extra vertex and go back to just the four corners.
++     * Throw away every extra vertex (and the outline) and go back to just the four corners.
+      * Use this when the auto grid (or previous edits) left you with vertices you don't want.
+      * Clears weights.
+      */
+@@ -270,15 +285,95 @@ export class Mesh extends Rect {
+                 b < this.vertices.length &&
+                 a !== b,
+         );
+-        this.indices = this.trimmed(
+-            constrainedDelaunay(this.vertices, this.edges),
+-        );
++        this.hull = this.hull.filter((h) => h >= 0 && h < this.vertices.length);
++        // with an outline the mesh covers only the inside of it (the outline is the user's cut, so no alpha trim)
++        this.indices = this.hasHull
++            ? triangulateInHull(this.vertices, this.hull, this.edges)
++            : this.trimmed(constrainedDelaunay(this.vertices, this.edges));
+         this.neighbors = null;
+         this.rebuildGeometry();
+         this.syncMesh();
+         this.onChange?.(this);
+     }
+ 
++    // ------------------------------------------------------------------
++    // Outline + Generate (Spine-style)
++    // ------------------------------------------------------------------
++
++    /** true once an outline has been drawn */
++    get hasHull() {
++        return this.hull.length >= 3;
++    }
++
++    /** the outline vertices, in order (unit space) */
++    private hullRing(): MeshVertex[] {
++        return this.hull.map((i) => this.vertices[i]);
++    }
++
++    /**
++     * Use the outline you drew (points in unit space, in order around the shape) as the whole mesh: the
++     * old vertices are replaced by just these points. Weights painted before are carried over to where
++     * the new points land. Returns false if the outline is unusable (too few points, too small, or it crosses itself).
++     * Call generate() afterwards to fill it in.
++     */
++    setHull(outline: { x: number; y: number }[]): boolean {
++        if (this.locked || outline.length < 3) return false;
++        const pts = outline.map((p) => snapUnit(p.x, p.y));
++        if (polygonArea(pts) < 1e-4 || polygonSelfIntersects(pts)) return false;
++        const carried = this.hasWeights ? pts.map((p) => this.weightsAt(p)) : null;
++        this.vertices = pts.map((p, i) => ({
++            x: p.x,
++            y: p.y,
++            u: p.x + 0.5,
++            v: p.y + 0.5,
++            weights: carried ? carried[i] : [],
++        }));
++        this.hull = pts.map((_, i) => i);
++        this.edges = [];
++        this.bound = false;
++        this.retriangulate();
++        return true;
++    }
++
++    /**
++     * Fill the outline with vertices and triangles. `detail` is roughly how many vertices fit across the longest
++     * side (bigger = finer mesh). Vertices that Generate added earlier are rebuilt, the ones you drew are kept,
++     * so you can try other detail levels. Forced edges are cleared. Weights are carried over.
++     */
++    generate(detail: number): boolean {
++        if (this.locked || !this.hasHull) return false;
++        const drawn = this.hullRing().filter((v) => !v.auto);
++        const outline = drawn.length >= 3 ? drawn : this.hullRing();
++        const r = this.rect;
++        const gen = generateHullMesh(
++            outline,
++            r.displayWidth,
++            r.displayHeight,
++            detail,
++        );
++        const carried = this.hasWeights
++            ? gen.points.map((p) => this.weightsAt(p))
++            : null;
++        this.vertices = gen.points.map((p, i) => ({
++            x: p.x,
++            y: p.y,
++            u: p.x + 0.5,
++            v: p.y + 0.5,
++            weights: carried ? carried[i] : [],
++            ...(i < gen.hullCount && gen.auto[i] ? { auto: true } : {}),
++        }));
++        this.hull = Array.from({ length: gen.hullCount }, (_, i) => i);
++        this.edges = [];
++        this.bound = false;
++        this.retriangulate();
++        return true;
++    }
++
++    /** is this vertex part of the outline */
++    isHullVertex(i: number): boolean {
++        return this.hull.includes(i);
++    }
++
+     /** true if these two vertices are already joined by a forced edge */
+     hasEdge(a: number, b: number): boolean {
+         const k = edgeKey(a, b);
+@@ -378,9 +473,10 @@ export class Mesh extends Rect {
+         return best;
+     }
+ 
++    /** the four picture corners are pinned, but only while there is no outline */
+     isCornerVertex(i: number) {
+         const v = this.vertices[i];
+-        return !!v && isCorner(v.x, v.y);
++        return !this.hasHull && !!v && isCorner(v.x, v.y);
+     }
+ 
+     /**
+@@ -389,9 +485,18 @@ export class Mesh extends Rect {
+      */
+     moveVertex(i: number, wx: number, wy: number) {
+         const v = this.vertices[i];
+-        if (this.locked || !v || isCorner(v.x, v.y)) return;
++        if (this.locked || !v || this.isCornerVertex(i)) return;
+         const u = this.unitFromWorld(wx, wy);
+         const p = snapUnit(u.x, u.y);
++        if (this.hasHull) {
++            // the outline must not cross itself, and inside points must stay inside it
++            const ring = this.hullRing();
++            if (this.isHullVertex(i)) {
++                const k = this.hull.indexOf(i);
++                if (polygonSelfIntersects(ring.map((q, j) => (j === k ? p : q))))
++                    return;
++            } else if (!pointInPolygon(p, ring)) return;
++        }
+         v.x = p.x;
+         v.y = p.y;
+         v.u = p.x + 0.5;
+@@ -412,9 +517,28 @@ export class Mesh extends Rect {
+             (v) => Math.hypot(v.x - p.x, v.y - p.y) < 0.004,
+         );
+         if (near >= 0) return near;
++        // with an outline, points can only be added inside it
++        if (this.hasHull && !pointInPolygon(p, this.hullRing())) return -1;
++
++        const weights = this.weightsAt(p);
++
++        this.vertices.push({
++            x: p.x,
++            y: p.y,
++            u: p.x + 0.5,
++            v: p.y + 0.5,
++            weights,
++        });
++        this.retriangulate();
++        return this.vertices.length - 1;
++    }
+ 
+-        // weights: mix the corners of the triangle it lands in; outside every triangle, copy the nearest vertex
+-        let weights: VertexWeight[] = [];
++    /**
++     * The weights a new vertex at unit point p should start with: its three triangle corners' weights mixed;
++     * outside every triangle, a copy of the nearest vertex's. Empty if the mesh has no weights.
++     */
++    private weightsAt(p: { x: number; y: number }): VertexWeight[] {
++        if (!this.hasWeights) return [];
+         for (let t = 0; t < this.indices.length; t += 3) {
+             const ia = this.indices[t];
+             const ib = this.indices[t + 1];
+@@ -426,42 +550,44 @@ export class Mesh extends Rect {
+                 this.vertices[ic],
+             );
+             if (b && b.every((c) => c >= -1e-9)) {
+-                weights = mixWeights(
++                const w = mixWeights(
+                     [ia, ib, ic].map((k) => this.vertices[k].weights),
+                     b,
+                 );
++                if (w.length > 0) return w;
+                 break;
+             }
+         }
+-        if (weights.length === 0 && this.hasWeights) {
+-            let best = 0;
+-            let bestD = Infinity;
+-            this.vertices.forEach((v, i) => {
+-                const d = Math.hypot(v.x - p.x, v.y - p.y);
+-                if (d < bestD) {
+-                    bestD = d;
+-                    best = i;
+-                }
+-            });
+-            weights = this.vertices[best].weights.map((w) => ({ ...w }));
+-        }
+-
+-        this.vertices.push({
+-            x: p.x,
+-            y: p.y,
+-            u: p.x + 0.5,
+-            v: p.y + 0.5,
+-            weights,
++        let best = 0;
++        let bestD = Infinity;
++        this.vertices.forEach((v, i) => {
++            const d = Math.hypot(v.x - p.x, v.y - p.y);
++            if (d < bestD) {
++                bestD = d;
++                best = i;
++            }
+         });
+-        this.retriangulate();
+-        return this.vertices.length - 1;
++        return this.vertices[best].weights.map((w) => ({ ...w }));
+     }
+ 
+-    /** delete a vertex (the four corners stay, and so do at least four vertices) */
++    /**
++     * Delete a vertex. Without an outline the four corners stay (and at least four vertices).
++     * With one, any vertex can go, as long as the outline keeps 3 points and does not cross itself.
++     */
+     removeVertex(i: number): boolean {
+-        if (this.locked || this.isCornerVertex(i) || this.vertices.length <= 4)
++        if (this.locked || !this.vertices[i] || this.isCornerVertex(i))
+             return false;
+-        if (!this.vertices[i]) return false;
++        if (this.hasHull) {
++            if (this.isHullVertex(i)) {
++                if (this.hull.length <= 3) return false;
++                const rest = this.hull.filter((h) => h !== i);
++                if (polygonSelfIntersects(rest.map((h) => this.vertices[h])))
++                    return false;
++            }
++        } else if (this.vertices.length <= 4) return false;
++        this.hull = this.hull
++            .filter((h) => h !== i)
++            .map((h) => (h > i ? h - 1 : h));
+         this.vertices.splice(i, 1);
+         // drop edges that used this vertex; renumber the rest
+         this.edges = this.edges
+@@ -757,9 +883,11 @@ export class Mesh extends Rect {
+                 u: v.u,
+                 v: v.v,
+                 weights: v.weights.map((w) => ({ ...w })),
++                ...(v.auto ? { auto: true } : {}),
+             })),
+             indices: [...this.indices],
+             edges: this.edges.map(([a, b]) => [a, b]),
++            hull: [...this.hull],
+         };
+     }
+ 
+@@ -772,6 +900,7 @@ export class Mesh extends Rect {
+             vertices?: MeshVertex[];
+             indices?: number[];
+             edges?: [number, number][];
++            hull?: number[];
+         },
+     ) {
+         super.restore(s); // this also gives the rectangle a fill again...
+@@ -791,6 +920,7 @@ export class Mesh extends Rect {
+             }));
+             this.indices = [...s.indices];
+             this.edges = (s.edges ?? []).map(([a, b]) => [a, b]);
++            this.hull = [...(s.hull ?? [])];
+             this.neighbors = null;
+             this.rebuildGeometry();
+         }
+diff --git a/src/game/game-components/objects/objetcs/mesh-math.ts b/src/game/game-components/objects/objetcs/mesh-math.ts
+index d825d6d..d1098ce 100644
+--- a/src/game/game-components/objects/objetcs/mesh-math.ts
++++ b/src/game/game-components/objects/objetcs/mesh-math.ts
+@@ -269,7 +269,7 @@ export function edgeKey(a: number, b: number): string {
+ }
+ 
+ /** true if segments ab and cd properly cross (share an interior point) */
+-function segmentsCross(
++export function segmentsCross(
+     ax: number,
+     ay: number,
+     bx: number,
+@@ -347,6 +347,9 @@ export function constrainedDelaunay(
+         return found.length === 2 ? [found[0], found[1]] : null;
+     };
+ 
++    // an edge that is itself a constraint must never be flipped away again
++    const protectedKeys = new Set(constraints.map(([a, b]) => edgeKey(a, b)));
++
+     for (const [ca, cb] of constraints) {
+         if (
+             ca === cb ||
+@@ -359,7 +362,7 @@ export function constrainedDelaunay(
+             continue;
+ 
+         // flip edges that cross the constraint until (ca,cb) is present or we give up
+-        for (let guard = 0; guard < 64 && !hasEdge(ca, cb, tris); guard++) {
++        for (let guard = 0; guard < 256 && !hasEdge(ca, cb, tris); guard++) {
+             let flipped = false;
+             for (let t = 0; t < tris.length && !flipped; t += 3) {
+                 const a = tris[t];
+@@ -371,6 +374,7 @@ export function constrainedDelaunay(
+                     [c, a],
+                 ];
+                 for (const [u, v] of edges) {
++                    if (protectedKeys.has(edgeKey(u, v))) continue;
+                     if (
+                         !segmentsCross(
+                             pts[ca].x,
+@@ -387,6 +391,21 @@ export function constrainedDelaunay(
+                     const opp = opposites(u, v, tris);
+                     if (!opp) continue;
+                     const [p, q] = opp;
++                    // a flip is only valid when the quad u-p-v-q is convex, i.e. pq really crosses uv.
++                    // Otherwise it would fold a triangle over its neighbour: try another crossing edge first.
++                    if (
++                        !segmentsCross(
++                            pts[p].x,
++                            pts[p].y,
++                            pts[q].x,
++                            pts[q].y,
++                            pts[u].x,
++                            pts[u].y,
++                            pts[v].x,
++                            pts[v].y,
++                        )
++                    )
++                        continue;
+                     // flip uv -> pq: replace the two triangles (u,v,p) and (u,v,q) with (p,q,u) and (p,q,v)
+                     const next: number[] = [];
+                     for (let i = 0; i < tris.length; i += 3) {
+@@ -419,6 +438,162 @@ export function constrainedDelaunay(
+     return tris;
+ }
+ 
++// ---------------------------------------------------------------------------
++// Outline (hull) meshes, Spine-style
++// ---------------------------------------------------------------------------
++
++/** is the point inside the polygon (even-odd rule) */
++export function pointInPolygon(p: P2, poly: P2[]): boolean {
++    let inside = false;
++    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
++        const a = poly[i];
++        const b = poly[j];
++        if (
++            a.y > p.y !== b.y > p.y &&
++            p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x
++        )
++            inside = !inside;
++    }
++    return inside;
++}
++
++/** true if two edges of the closed polygon cross each other (a figure-8, for example) */
++export function polygonSelfIntersects(poly: P2[]): boolean {
++    const n = poly.length;
++    if (n < 4) return false;
++    for (let i = 0; i < n; i++) {
++        const a = poly[i];
++        const b = poly[(i + 1) % n];
++        for (let j = i + 1; j < n; j++) {
++            if (j === i + 1 || (i === 0 && j === n - 1)) continue; // neighbours share a vertex
++            const c = poly[j];
++            const d = poly[(j + 1) % n];
++            if (segmentsCross(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y))
++                return true;
++        }
++    }
++    return false;
++}
++
++/** unsigned area of a polygon */
++export function polygonArea(poly: P2[]): number {
++    let a = 0;
++    for (let i = 0; i < poly.length; i++) {
++        const p = poly[i];
++        const q = poly[(i + 1) % poly.length];
++        a += p.x * q.y - q.x * p.y;
++    }
++    return Math.abs(a) / 2;
++}
++
++/**
++ * Triangulate only the inside of an outline. `hull` lists the point indices around the outline in order.
++ * The outline edges (and any extra forced edges) are kept, and every triangle whose centre lies outside
++ * the outline is thrown away. Works for concave outlines too.
++ */
++export function triangulateInHull(
++    pts: P2[],
++    hull: number[],
++    extra: [number, number][] = [],
++): number[] {
++    const ring = hull.map((i) => pts[i]);
++    const boundary: [number, number][] = hull.map((h, i) => [
++        h,
++        hull[(i + 1) % hull.length],
++    ]);
++    const tris = constrainedDelaunay(pts, [...boundary, ...extra]);
++    const out: number[] = [];
++    for (let t = 0; t < tris.length; t += 3) {
++        const A = pts[tris[t]];
++        const B = pts[tris[t + 1]];
++        const C = pts[tris[t + 2]];
++        const centre = { x: (A.x + B.x + C.x) / 3, y: (A.y + B.y + C.y) / 3 };
++        if (pointInPolygon(centre, ring))
++            out.push(tris[t], tris[t + 1], tris[t + 2]);
++    }
++    return out;
++}
++
++/**
++ * What the "Generate" button does: from the outline the user drew, make the vertices of a mesh.
++ *
++ *  - every outline edge longer than the spacing gets extra vertices along it (`auto[i]` is true for those),
++ *    so the border is as fine as the inside;
++ *  - the inside is filled with an offset (hexagonal) lattice of points, which triangulates into
++ *    nicely shaped, even triangles. Lattice points too close to the border are left out so no slivers form.
++ *
++ * `outline` is in unit space (-0.5..0.5); width / height are the rectangle's size in world units, so the
++ * spacing is the same in x and y. `detail` is roughly how many vertices fit across the longest side.
++ * The first `hullCount` returned points are the outline (in order), the rest are interior points.
++ */
++export function generateHullMesh(
++    outline: P2[],
++    width: number,
++    height: number,
++    detail: number,
++): { points: P2[]; auto: boolean[]; hullCount: number } {
++    const W = Math.max(width, 1e-6);
++    const H = Math.max(height, 1e-6);
++    const s = Math.max(W, H) / Math.max(1, detail);
++    const px = outline.map((p) => ({ x: p.x * W, y: p.y * H }));
++
++    // the border: the user's points plus however many extra ones keep every gap <= s
++    const ring: P2[] = [];
++    const auto: boolean[] = [];
++    for (let i = 0; i < px.length; i++) {
++        const a = px[i];
++        const b = px[(i + 1) % px.length];
++        const k = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / s));
++        for (let j = 0; j < k; j++) {
++            const t = j / k;
++            ring.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
++            auto.push(j > 0);
++        }
++    }
++
++    // the inside
++    let minX = Infinity;
++    let minY = Infinity;
++    let maxX = -Infinity;
++    let maxY = -Infinity;
++    for (const p of ring) {
++        minX = Math.min(minX, p.x);
++        minY = Math.min(minY, p.y);
++        maxX = Math.max(maxX, p.x);
++        maxY = Math.max(maxY, p.y);
++    }
++    const rowH = (s * Math.sqrt(3)) / 2;
++    const minGap = s * 0.6;
++    const inner: P2[] = [];
++    for (
++        let r = 0, y = minY + rowH / 2;
++        y < maxY && inner.length < 4000;
++        y += rowH, r++
++    ) {
++        for (let x = minX + (r % 2 ? s : s / 2); x < maxX; x += s) {
++            const p = { x, y };
++            if (!pointInPolygon(p, ring)) continue;
++            let near = Infinity;
++            for (let i = 0; i < ring.length && near >= minGap; i++) {
++                const a = ring[i];
++                const b = ring[(i + 1) % ring.length];
++                near = Math.min(near, distToSegment(x, y, a.x, a.y, b.x, b.y));
++            }
++            if (near >= minGap) inner.push(p);
++        }
++    }
++
++    const toUnit = (p: P2) => ({
++        x: Math.max(-0.5, Math.min(0.5, p.x / W)),
++        y: Math.max(-0.5, Math.min(0.5, p.y / H)),
++    });
++    return {
++        points: [...ring, ...inner].map(toUnit),
++        auto,
++        hullCount: ring.length,
++    };
++}
++
+ /**
+  * Drop the triangles that only cover see-through parts of the picture.
+  * A triangle stays if any of a small lattice of sample points inside it is opaque (`opaque` gets unit-space x, y).
+diff --git a/src/store/mesh-edit-store.ts b/src/store/mesh-edit-store.ts
+index a3ab5b6..983598b 100644
+--- a/src/store/mesh-edit-store.ts
++++ b/src/store/mesh-edit-store.ts
+@@ -4,7 +4,7 @@ import type {
+     PaintMode,
+ } from "../game/game-components/objects/objetcs/Mesh";
+ 
+-export type MeshTool = "vertices" | "weights";
++export type MeshTool = "outline" | "vertices" | "weights";
+ 
+ /** the mesh that is being edited on the canvas, and the settings of the tools */
+ type mesh_edit_store_type = {
+@@ -16,6 +16,10 @@ type mesh_edit_store_type = {
+     /** how much one dab changes a weight, 0..1 */
+     strength: number;
+     paint: PaintMode;
++    /** Generate: roughly how many vertices fit across the longest side of the picture (bigger = finer mesh) */
++    detail: number;
++    /** a short message for the panel (e.g. why an outline point was refused), null = nothing to say */
++    notice: string | null;
+ 
+     begin: (mesh: Mesh, tool: MeshTool) => void;
+     end: () => void;
+@@ -23,6 +27,8 @@ type mesh_edit_store_type = {
+     setBrush: (px: number) => void;
+     setStrength: (s: number) => void;
+     setPaint: (p: PaintMode) => void;
++    setDetail: (n: number) => void;
++    setNotice: (text: string | null) => void;
+ };
+ 
+ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+@@ -31,11 +37,15 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+     brush: 40,
+     strength: 0.15,
+     paint: "add",
++    detail: 10,
++    notice: null,
+ 
+-    begin: (mesh, tool) => set({ target: mesh, tool }),
+-    end: () => set({ target: null }),
+-    setTool: (tool) => set({ tool }),
++    begin: (mesh, tool) => set({ target: mesh, tool, notice: null }),
++    end: () => set({ target: null, notice: null }),
++    setTool: (tool) => set({ tool, notice: null }),
+     setBrush: (px) => set({ brush: Math.max(5, Math.min(300, px)) }),
+     setStrength: (s) => set({ strength: Math.max(0.01, Math.min(1, s)) }),
+     setPaint: (paint) => set({ paint }),
++    setDetail: (n) => set({ detail: Math.max(2, Math.min(40, Math.round(n))) }),
++    setNotice: (notice) => set({ notice }),
+ }));

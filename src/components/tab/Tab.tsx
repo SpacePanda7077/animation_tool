@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EventBus } from "../../game/EventBus";
 import { useObjectsStore } from "../../store/object-store";
+import { useBendyStore } from "../../store/bendy-store";
 import { history, useHistoryStore } from "../../game/game-components/history";
 import {
     uiSaveProject,
@@ -153,6 +154,14 @@ export default function Tab() {
                         className={addClass(setup)}
                     >
                         bone
+                    </button>
+                    <button
+                        title="Click two points, then choose how many bone segments go between them"
+                        onClick={() => useBendyStore.getState().begin()}
+                        disabled={!setup}
+                        className={addClass(setup)}
+                    >
+                        bendy bone
                     </button>
                     <button
                         title="B: bones and IK handles go faint and stop catching clicks, so you can pick and move the images under them. Mouse wheel zooms; Alt+click picks the image underneath."

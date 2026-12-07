@@ -136,6 +136,8 @@ export class Bone {
 
     length: number;
     minLength = 10;
+    /** a bone made by createChain is never shorter than this */
+    static readonly MIN_LENGTH = 10;
 
     /** angle relative to the parent (or the world angle for a root bone) */
     rel = 0;
@@ -424,7 +426,72 @@ export class Bone {
 
     // ---------- hierarchy operations ----------
 
-    private createChild() {
+    // ---------- bendy chains ----------
+
+    /** how many bendy chains were made (only used for naming) */
+    private static bendyCount = 0;
+
+    /**
+     * Bendy bone: `count` connected bones laid end to end on the straight line from (ax, ay) to (bx, by).
+     * They are ordinary bones (so they can be rotated, keyed, exported and posed one by one); each one
+     * continues the one before it, so rotating a segment bends everything after it.
+     * Returns the bones root first. Setup mode only.
+     */
+    static createChain(
+        scene: Scene,
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        count: number,
+        label?: string,
+    ): Bone[] {
+        if (Bone.mode !== "setup") return [];
+        const n = Math.max(1, Math.round(count));
+        const dx = bx - ax;
+        const dy = by - ay;
+        const segLength = Math.max(Bone.MIN_LENGTH, Math.hypot(dx, dy) / n);
+
+        label = label ?? `Bendy ${++Bone.bendyCount}`;
+        const root = new Bone(scene, ax, ay, segLength);
+        root.rel = Math.atan2(dy, dx); // a root's angle is its world angle
+        root.name = n === 1 ? label : `${label}.1`;
+        const bones: Bone[] = [root];
+        for (let i = 1; i < n; i++) {
+            const child = bones[i - 1].createChild(); // connected, continues in the same direction
+            child.length = segLength;
+            child.name = `${label}.${i + 1}`;
+            bones.push(child);
+        }
+        root.layout(); // positions every segment and tells the UI
+        return bones;
+    }
+
+    /**
+     * The straight run of connected bones that `bone` is part of, root first.
+     * Goes up while a bone is glued to its parent's tip, then down along connected children
+     * (taking the branch that leads to `bone` when there is a fork).
+     */
+    static chainOf(bone: Bone): Bone[] {
+        let top: Bone = bone;
+        while (top.parent && top.connected) top = top.parent;
+
+        const out: Bone[] = [top];
+        let cur: Bone = top;
+        for (;;) {
+            const kids = cur.children.filter((c) => c.alive && c.connected);
+            if (kids.length === 0) break;
+            const next: Bone =
+                kids.find((k) => k === bone || bone.isDescendantOf(k)) ??
+                kids[0];
+            out.push(next);
+            cur = next;
+        }
+        return out;
+    }
+
+
+    createChild() {
         return new Bone(
             this.scene,
             this.poll.x,

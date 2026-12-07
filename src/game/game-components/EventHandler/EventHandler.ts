@@ -91,21 +91,18 @@ export class EventHandler {
     }
 
     /**
-     * Convert the currently selected Sprite into a skinned Mesh (4×4 grid).
-     * Also runs auto-weight against all bones currently in the scene.
+     * Convert the currently selected Sprite into a Mesh (4×4 grid).
+     * If a bone is selected, the mesh is bound to that bone's bendy chain right away; otherwise it stays
+     * rigid until you pick a chain in the inspector ("Bind to bendy bone").
      */
     convertSelectedToMesh() {
         if (useObjectsStore.getState().mode !== "setup") return;
         const selected = useObjectsStore.getState().selected;
         if (!(selected instanceof Sprite)) return;
 
+        const active = Bone.active && Bone.active.alive ? Bone.active : null;
         const mesh = this.objectBuilder.spriteToMesh(selected, 4, 4);
-
-        // Auto-weight against every bone
-        const bones = [...Bone.all].filter((b) => b.alive);
-        if (bones.length > 0) {
-            mesh.autoWeight(bones, 2);
-        }
+        if (active) mesh.bindToChain(Bone.chainOf(active));
     }
 
     destroy = () => {

@@ -12,6 +12,8 @@ import { Rect } from "../game-components/objects/objetcs/Rect";
 import { Bone } from "../game-components/objects/objetcs/Bone";
 import { Mesh } from "../game-components/objects/objetcs/Mesh";
 import { MeshEditor } from "../game-components/mesh-editor";
+import { BendyTool } from "../game-components/bendy-tool";
+import { useBendyStore } from "../../store/bendy-store";
 import { useMeshEditStore } from "../../store/mesh-edit-store";
 import { BoxSelect } from "../game-components/box-select";
 
@@ -22,6 +24,7 @@ export class Game extends Scene {
     private unsubMode: (() => void) | null = null;
     private boxSelect: BoxSelect | null = null;
     private meshEditor: MeshEditor | null = null;
+    private bendyTool: BendyTool | null = null;
 
     constructor() {
         super("Game");
@@ -119,6 +122,7 @@ export class Game extends Scene {
     update() {
         Mesh.updateAll();
         this.meshEditor?.update();
+        this.bendyTool?.update();
     }
 
     create() {
@@ -142,6 +146,7 @@ export class Game extends Scene {
         this.EventHandler.handleEvents();
         this.boxSelect = new BoxSelect(this);
         this.meshEditor = new MeshEditor(this, (on) => this.setGhost(on));
+        this.bendyTool = new BendyTool(this, (on) => this.setGhost(on));
         animation.init(this, this.objectBuilder);
         history.init(this, this.objectBuilder);
         // Register scene for manual Save / Load (no auto-restore on refresh)
@@ -186,6 +191,9 @@ export class Game extends Scene {
             useMeshEditStore.getState().end();
             this.meshEditor?.destroy();
             this.meshEditor = null;
+            useBendyStore.getState().end();
+            this.bendyTool?.destroy();
+            this.bendyTool = null;
             this.boxSelect?.destroy();
             this.boxSelect = null;
             Rect.setGroup([]);

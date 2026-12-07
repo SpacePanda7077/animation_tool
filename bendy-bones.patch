@@ -1,0 +1,1607 @@
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index c3e6845..25bbd46 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -7,6 +7,8 @@ import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+ import { IKConstraint } from "../../game/game-components/ik";
+ import { EventBus } from "../../game/EventBus";
+ import { useMeshEditStore } from "../../store/mesh-edit-store";
++import { useBendyStore, MAX_SEGMENTS } from "../../store/bendy-store";
++import { canResegment, resegmentChain } from "../../game/game-components/bendy";
+ 
+ const fmt = (v: number) => String(Math.round(v * 100) / 100);
+ /** wrap degrees into -180..180 for display */
+@@ -22,6 +24,7 @@ export default function Inspector() {
+                 </div>
+                 <div className="h-0 border-t-2 border-[#878080]" />
+                 <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
++                    <BendyPanel />
+                     <MeshEditPanel />
+                     <Properties />
+                 </div>
+@@ -31,44 +34,63 @@ export default function Inspector() {
+ }
+ 
+ /* ------------------------------------------------------------------ */
+-/* Mesh editing (vertices / weight painting)                           */
++/* Bendy bone tool (two points + number of segments)                    */
++/* ------------------------------------------------------------------ */
++
++function BendyPanel() {
++    const phase = useBendyStore((s) => s.phase);
++    const segments = useBendyStore((s) => s.segments);
++    const { end, setSegments } = useBendyStore.getState();
++    if (phase === "off") return null;
++
++    const hint =
++        phase === "first"
++            ? "Click the first point."
++            : phase === "second"
++              ? "Click the second point. The dots show where the segments will meet."
++              : "Change the number of segments until it feels right, then press Done.";
++
++    return (
++        <div className="flex flex-col gap-2 rounded border border-[#ffd54f] p-2">
++            <div className="flex items-center justify-between">
++                <div className="text-xs text-white">Bendy bone</div>
++                <button
++                    className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
++                    onClick={end}
++                    title="Enter / Esc"
++                >
++                    {phase === "adjust" ? "Done" : "Cancel"}
++                </button>
++            </div>
++            <div className="text-xs text-[#b5b0b0]">{hint}</div>
++            <NumberField
++                label={`Segments (1–${MAX_SEGMENTS})`}
++                value={segments}
++                onCommit={(v) => setSegments(v)}
++            />
++            <div className="text-[11px] text-[#878080]">
++                Hold Ctrl to snap points to the grid. Every segment is a
++                normal bone: rotate them in pose mode and the chain bends.
++            </div>
++        </div>
++    );
++}
++
++/* ------------------------------------------------------------------ */
++/* Mesh editing (vertices)                                             */
+ /* ------------------------------------------------------------------ */
+ 
+ function MeshEditPanel() {
+     const target = useMeshEditStore((s) => s.target);
+-    const tool = useMeshEditStore((s) => s.tool);
+-    const brush = useMeshEditStore((s) => s.brush);
+-    const strength = useMeshEditStore((s) => s.strength);
+-    const paint = useMeshEditStore((s) => s.paint);
+-    const { end, setTool, setBrush, setStrength, setPaint } =
+-        useMeshEditStore.getState();
+-    useObjectsStore((s) => s.version); // weights / vertices change -> refresh
+-    useObjectsStore((s) => s.selected); // the active bone changes with the selection
++    const { end } = useMeshEditStore.getState();
++    useObjectsStore((s) => s.version); // vertices change -> refresh
+     if (!target) return null;
+ 
+-    const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+-    const tab = (id: "weights" | "vertices", label: string) => (
+-        <button
+-            className={`flex-1 text-xs rounded px-2 py-1 text-white ${tool === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
+-            onClick={() => setTool(id)}
+-        >
+-            {label}
+-        </button>
+-    );
+-    const mode = (id: "add" | "remove" | "smooth", label: string) => (
+-        <button
+-            className={`flex-1 text-xs rounded px-2 py-1 text-white ${paint === id ? "bg-[#7a6f6f]" : "bg-[#4c4747] hover:bg-[#5d5757]"}`}
+-            onClick={() => setPaint(id)}
+-        >
+-            {label}
+-        </button>
+-    );
+-
+     return (
+         <div className="flex flex-col gap-2 rounded border border-[#878080] p-2">
+             <div className="flex items-center justify-between">
+                 <div className="text-xs text-white truncate">
+-                    Editing mesh: {target.name}
++                    Editing vertices: {target.name}
+                 </div>
+                 <button
+                     className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
+@@ -78,108 +100,30 @@ function MeshEditPanel() {
+                     Done
+                 </button>
+             </div>
+-            <div className="flex gap-1">
+-                {tab("weights", "Paint weights")}
+-                {tab("vertices", "Edit vertices")}
++            <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
++                <input
++                    type="checkbox"
++                    checked={target.trim}
++                    onChange={(e) => target.setTrim(e.target.checked)}
++                />
++                Trim transparent areas
++            </label>
++            <div className="flex gap-2 justify-end">
++                <button
++                    className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
++                    onClick={() => target.resetToCorners()}
++                    title="Remove every extra vertex and keep only the four corners (this unbinds the mesh)"
++                >
++                    Reset to corners
++                </button>
++            </div>
++            <div className="text-[11px] text-[#878080]">
++                Click empty space to add a vertex, drag to move, Shift+click to
++                delete. Ctrl+drag between vertices to force an edge (orange).
++                Shift+click an edge to remove it. The four corner dots stay
++                put. A bound mesh keeps following its bendy bone while you
++                edit.
+             </div>
+-
+-            {tool === "weights" ? (
+-                <>
+-                    <div className="text-xs text-[#b5b0b0]">
+-                        Painting:{" "}
+-                        <span className="text-white">
+-                            {bone ? bone.name : "pick a bone in the list above"}
+-                        </span>
+-                    </div>
+-                    <div className="flex gap-1">
+-                        {mode("add", "Add")}
+-                        {mode("remove", "Remove")}
+-                        {mode("smooth", "Smooth")}
+-                    </div>
+-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+-                        <span className="w-14">Brush</span>
+-                        <input
+-                            type="range"
+-                            min={5}
+-                            max={200}
+-                            value={brush}
+-                            onChange={(e) => setBrush(Number(e.target.value))}
+-                            className="flex-1"
+-                        />
+-                        <span className="w-8 text-right text-white">
+-                            {brush}
+-                        </span>
+-                    </label>
+-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+-                        <span className="w-14">Strength</span>
+-                        <input
+-                            type="range"
+-                            min={1}
+-                            max={100}
+-                            value={Math.round(strength * 100)}
+-                            onChange={(e) =>
+-                                setStrength(Number(e.target.value) / 100)
+-                            }
+-                            className="flex-1"
+-                        />
+-                        <span className="w-8 text-right text-white">
+-                            {Math.round(strength * 100)}
+-                        </span>
+-                    </label>
+-                    <div className="flex gap-2 justify-end">
+-                        <button
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+-                            disabled={!target.hasWeights}
+-                            onClick={() => target.clearWeights()}
+-                        >
+-                            Clear weights
+-                        </button>
+-                        <button
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
+-                            onClick={() => {
+-                                const bones = [...Bone.all].filter(
+-                                    (b) => b.alive,
+-                                );
+-                                if (bones.length) target.autoWeight(bones, 2);
+-                            }}
+-                        >
+-                            Auto-weight
+-                        </button>
+-                    </div>
+-                    <div className="text-[11px] text-[#878080]">
+-                        Drag on the canvas to paint. Hold Alt for the opposite
+-                        of the chosen mode. Blue = none of this bone, red = all
+-                        of it, grey = no weights yet (rigid).
+-                    </div>
+-                </>
+-            ) : (
+-                <>
+-                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+-                        <input
+-                            type="checkbox"
+-                            checked={target.trim}
+-                            onChange={(e) => target.setTrim(e.target.checked)}
+-                        />
+-                        Trim transparent areas
+-                    </label>
+-                    <div className="flex gap-2 justify-end">
+-                        <button
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1"
+-                            onClick={() => target.resetToCorners()}
+-                            title="Remove every extra vertex and keep only the four corners"
+-                        >
+-                            Reset to corners
+-                        </button>
+-                    </div>
+-                    <div className="text-[11px] text-[#878080]">
+-                        Place vertices only where you need them (like Spine).
+-                        Click empty space to add, drag to move, Shift+click to
+-                        delete. Ctrl+drag between vertices to force an edge
+-                        (orange). Shift+click an edge to remove it. The four
+-                        corner dots stay put.
+-                    </div>
+-                </>
+-            )}
+         </div>
+     );
+ }
+@@ -570,6 +514,33 @@ function Properties() {
+                     />
+                 </Group>
+ 
++                {(() => {
++                    const chain = Bone.chainOf(b);
++                    if (chain.length < 2) return null;
++                    const ok = !posing && canResegment(chain);
++                    return (
++                        <Group label="Bendy chain">
++                            <NumberField
++                                label="Segments"
++                                value={chain.length}
++                                disabled={!ok}
++                                onCommit={(v) =>
++                                    resegmentChain(
++                                        b.scene,
++                                        chain,
++                                        Math.min(MAX_SEGMENTS, Math.max(1, v)),
++                                    )
++                                }
++                            />
++                            <div className="col-span-2 text-[11px] text-[#878080]">
++                                {ok
++                                    ? "Rebuilds the chain straight between its two ends. Bound meshes follow."
++                                    : "Can't change the segments here (pose mode, or bones / images / IK hang off this chain)."}
++                            </div>
++                        </Group>
++                    );
++                })()}
++
+                 {b.parent && (
+                     <Group label="Relative to parent">
+                         <NumberField
+@@ -644,8 +615,12 @@ function Properties() {
+                         value={String(mesh.vertices.length)}
+                     />
+                     <Info
+-                        label="Weighted"
+-                        value={mesh.hasWeights ? "yes" : "no (rigid)"}
++                        label="Bound to"
++                        value={
++                            mesh.boundBoneCount > 0
++                                ? `${mesh.boundBoneCount} bone(s)`
++                                : "nothing (rigid)"
++                        }
+                     />
+                     <label className="col-span-2 flex items-center gap-2 text-xs text-[#b5b0b0]">
+                         <input
+@@ -661,26 +636,11 @@ function Properties() {
+                             disabled={posing}
+                             className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+                             onClick={() =>
+-                                useMeshEditStore
+-                                    .getState()
+-                                    .begin(mesh, "vertices")
++                                useMeshEditStore.getState().begin(mesh)
+                             }
+                         >
+                             Edit vertices
+                         </button>
+-                        <button
+-                            disabled={posing}
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+-                            onClick={() =>
+-                                useMeshEditStore
+-                                    .getState()
+-                                    .begin(mesh, "weights")
+-                            }
+-                        >
+-                            Paint weights
+-                        </button>
+-                    </div>
+-                    <div className="col-span-2 flex gap-2 justify-end">
+                         <button
+                             disabled={posing}
+                             className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+@@ -689,26 +649,8 @@ function Properties() {
+                         >
+                             Reset to corners
+                         </button>
+-                        <button
+-                            disabled={posing || !mesh.hasWeights}
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+-                            onClick={() => mesh.clearWeights()}
+-                        >
+-                            Clear weights
+-                        </button>
+-                        <button
+-                            disabled={posing}
+-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+-                            onClick={() => {
+-                                const bones = [...Bone.all].filter(
+-                                    (b) => b.alive,
+-                                );
+-                                if (bones.length) mesh.autoWeight(bones, 2);
+-                            }}
+-                        >
+-                            Auto-weight
+-                        </button>
+                     </div>
++                    <BindToChain mesh={mesh} posing={posing} />
+                     <details className="col-span-2 text-[11px] text-[#878080]">
+                         <summary className="cursor-pointer hover:text-[#b5b0b0]">
+                             Optional: uniform grid
+@@ -732,7 +674,7 @@ function Properties() {
+                                 New meshes start with only the four corners. Use{" "}
+                                 <b>Edit vertices</b> and click to place points
+                                 where you need them (like Spine). A uniform grid
+-                                is optional and clears weights.
++                                is optional and unbinds the mesh.
+                             </div>
+                         </div>
+                     </details>
+@@ -882,6 +824,63 @@ function NameField({
+     );
+ }
+ 
++/** pick a bendy chain from the list and skin the mesh along it (no weight painting) */
++function BindToChain({ mesh, posing }: { mesh: Mesh; posing: boolean }) {
++    useObjectsStore((s) => s.version); // bones come and go
++    const [pick, setPick] = useState("");
++
++    // every chain = a bone that is not glued to a parent's tip, plus the connected bones after it
++    const chains = [...Bone.all]
++        .filter((b) => b.alive && !(b.parent && b.connected))
++        .map((root) => Bone.chainOf(root));
++    const fallback =
++        Bone.active && Bone.active.alive
++            ? Bone.chainOf(Bone.active)[0].id
++            : (chains[0]?.[0].id ?? "");
++    const chosen = chains.find((c) => c[0].id === pick) ?? chains.find((c) => c[0].id === fallback);
++
++    return (
++        <>
++            <div className="col-span-2 flex flex-col gap-1 text-xs text-[#b5b0b0]">
++                Bendy chain
++                <select
++                    disabled={posing || chains.length === 0}
++                    value={chosen?.[0].id ?? ""}
++                    onChange={(e) => setPick(e.target.value)}
++                    className="rounded bg-[#4c4747] text-white px-1 py-1"
++                >
++                    {chains.length === 0 && <option value="">no bones yet</option>}
++                    {chains.map((c) => (
++                        <option key={c[0].id} value={c[0].id}>
++                            {c[0].name} ({c.length} segment{c.length === 1 ? "" : "s"})
++                        </option>
++                    ))}
++                </select>
++            </div>
++            <div className="col-span-2 flex gap-2 justify-end">
++                <button
++                    disabled={posing || !mesh.hasWeights}
++                    className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
++                    onClick={() => mesh.clearWeights()}
++                >
++                    Unbind
++                </button>
++                <button
++                    disabled={posing || !chosen}
++                    className="text-xs rounded bg-[#ffd54f] text-black px-2 py-1 disabled:opacity-40"
++                    onClick={() => chosen && mesh.bindToChain(chosen)}
++                >
++                    Bind to bendy bone
++                </button>
++            </div>
++            <div className="col-span-2 text-[11px] text-[#878080]">
++                The picture is skinned along the whole chain and bends smoothly
++                where the segments meet. No painting needed.
++            </div>
++        </>
++    );
++}
++
+ function Group({
+     label,
+     children,
+diff --git a/src/components/tab/Tab.tsx b/src/components/tab/Tab.tsx
+index 92ffb2c..aaae191 100644
+--- a/src/components/tab/Tab.tsx
++++ b/src/components/tab/Tab.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState } from "react";
+ import { EventBus } from "../../game/EventBus";
+ import { useObjectsStore } from "../../store/object-store";
++import { useBendyStore } from "../../store/bendy-store";
+ import { history, useHistoryStore } from "../../game/game-components/history";
+ import {
+     uiSaveProject,
+@@ -154,6 +155,14 @@ export default function Tab() {
+                     >
+                         bone
+                     </button>
++                    <button
++                        title="Click two points, then choose how many bone segments go between them"
++                        onClick={() => useBendyStore.getState().begin()}
++                        disabled={!setup}
++                        className={addClass(setup)}
++                    >
++                        bendy bone
++                    </button>
+                     <button
+                         title="B: bones and IK handles go faint and stop catching clicks, so you can pick and move the images under them. Mouse wheel zooms; Alt+click picks the image underneath."
+                         onClick={() => EventBus.emit("toggle-ghost")}
+diff --git a/src/game/game-components/EventHandler/EventHandler.ts b/src/game/game-components/EventHandler/EventHandler.ts
+index ff28013..53a53a6 100644
+--- a/src/game/game-components/EventHandler/EventHandler.ts
++++ b/src/game/game-components/EventHandler/EventHandler.ts
+@@ -91,21 +91,18 @@ export class EventHandler {
+     }
+ 
+     /**
+-     * Convert the currently selected Sprite into a skinned Mesh (4×4 grid).
+-     * Also runs auto-weight against all bones currently in the scene.
++     * Convert the currently selected Sprite into a Mesh (4×4 grid).
++     * If a bone is selected, the mesh is bound to that bone's bendy chain right away; otherwise it stays
++     * rigid until you pick a chain in the inspector ("Bind to bendy bone").
+      */
+     convertSelectedToMesh() {
+         if (useObjectsStore.getState().mode !== "setup") return;
+         const selected = useObjectsStore.getState().selected;
+         if (!(selected instanceof Sprite)) return;
+ 
++        const active = Bone.active && Bone.active.alive ? Bone.active : null;
+         const mesh = this.objectBuilder.spriteToMesh(selected, 4, 4);
+-
+-        // Auto-weight against every bone
+-        const bones = [...Bone.all].filter((b) => b.alive);
+-        if (bones.length > 0) {
+-            mesh.autoWeight(bones, 2);
+-        }
++        if (active) mesh.bindToChain(Bone.chainOf(active));
+     }
+ 
+     destroy = () => {
+diff --git a/src/game/game-components/bendy-tool.ts b/src/game/game-components/bendy-tool.ts
+new file mode 100644
+index 0000000..49482bb
+--- /dev/null
++++ b/src/game/game-components/bendy-tool.ts
+@@ -0,0 +1,210 @@
++import type { Scene, GameObjects, Input } from "phaser";
++import { Bone } from "./objects/objetcs/Bone";
++import { Rect } from "./objects/objetcs/Rect";
++import { useBendyStore } from "../../store/bendy-store";
++import { useObjectsStore } from "../../store/object-store";
++import { BoxSelect } from "./box-select";
++import { resegmentChain } from "./bendy";
++
++/**
++ * Bendy bone tool: click two points, choose how many bone segments go between them.
++ *
++ *  1. click the first point, then the second point (Ctrl snaps to the grid). A preview shows the segments.
++ *  2. the chain appears: connected bones laid end to end between the two points. Change "Segments" in the
++ *     inspector and the chain is rebuilt on the spot.
++ *  3. Done / Enter / Esc keeps it. (Esc before the second point cancels.)
++ *
++ * The result is a normal bone chain: rotate its segments in pose mode and it bends. Bind a mesh to it to
++ * make a picture bend with it.
++ *
++ * While placing points, bones and rectangles stop catching the mouse (like while editing a mesh).
++ */
++export class BendyTool {
++    private scene: Scene;
++    private gfx: GameObjects.Graphics;
++    private running = false;
++    private a: { x: number; y: number } | null = null;
++    private pointer: { x: number; y: number } | null = null;
++    private chain: Bone[] = [];
++    private builtSegments = 0;
++    private prevGhost = false;
++    private disabled: Rect[] = [];
++    private unsub: () => void;
++
++    constructor(
++        scene: Scene,
++        private setGhost: (on: boolean) => void,
++    ) {
++        this.scene = scene;
++        this.gfx = scene.add.graphics().setDepth(Bone.DEPTH + 40);
++        scene.input.on("pointerdown", this.onDown, this);
++        scene.input.on("pointermove", this.onMove, this);
++        window.addEventListener("keydown", this.onKey);
++        this.unsub = useBendyStore.subscribe(() => this.sync());
++    }
++
++    destroy() {
++        this.unsub();
++        window.removeEventListener("keydown", this.onKey);
++        const input = this.scene.input;
++        input?.off("pointerdown", this.onDown, this);
++        input?.off("pointermove", this.onMove, this);
++        this.exit();
++        this.gfx.destroy();
++    }
++
++    /** every frame: draw the preview, and stop if this no longer makes sense (pose mode) */
++    update() {
++        if (!this.running) return;
++        if (useObjectsStore.getState().mode !== "setup") {
++            useBendyStore.getState().end();
++            return;
++        }
++        this.draw();
++    }
++
++    // ------------------------------------------------------------------ state
++
++    private sync() {
++        const { phase, segments } = useBendyStore.getState();
++        if (phase === "off") {
++            if (this.running) this.exit();
++            return;
++        }
++        if (!this.running) this.enter();
++        // the number of segments was changed while the chain exists: rebuild it
++        if (phase === "adjust" && segments !== this.builtSegments) {
++            const next = resegmentChain(this.scene, this.chain, segments);
++            this.chain = next;
++            this.builtSegments = segments; // the number asked for, so a refused rebuild can't loop
++            useBendyStore.getState().setChain(next);
++        }
++    }
++
++    private enter() {
++        this.running = true;
++        this.a = null;
++        this.chain = [];
++        BoxSelect.suspended = true;
++        Bone.selectionLocked = true; // a click on empty canvas must not clear the selection
++        this.prevGhost = Bone.ghost;
++        this.setGhost(true); // bones can't be grabbed while you place the points
++        this.disabled = [];
++        for (const o of useObjectsStore.getState().objects) {
++            if (!(o instanceof Rect)) continue;
++            o.deselect();
++            const input = o.rect.input;
++            if (input?.enabled) {
++                input.enabled = false;
++                this.disabled.push(o);
++            }
++        }
++    }
++
++    private exit() {
++        if (!this.running) return;
++        this.running = false;
++        for (const r of this.disabled)
++            if (r.rect.input) r.rect.input.enabled = true;
++        this.disabled = [];
++        BoxSelect.suspended = false;
++        Bone.selectionLocked = false;
++        this.setGhost(this.prevGhost);
++        this.gfx.clear();
++        this.a = null;
++        const keep = this.chain.filter((b) => b.alive);
++        this.chain = [];
++        if (keep.length) Bone.setSelection([keep[0]]);
++    }
++
++    // ------------------------------------------------------------------ input
++
++    private snap(p: Input.Pointer) {
++        const ev = p.event as MouseEvent | undefined;
++        const ctrl = (ev?.ctrlKey ?? false) || (ev?.metaKey ?? false);
++        if (!Bone.grid || !(ctrl || Bone.snapAlways))
++            return { x: p.worldX, y: p.worldY };
++        return { x: Bone.grid.snap(p.worldX), y: Bone.grid.snap(p.worldY) };
++    }
++
++    private onDown(p: Input.Pointer) {
++        if (!this.running || ((p.event as MouseEvent).button ?? 0) !== 0)
++            return;
++        const store = useBendyStore.getState();
++        const pt = this.snap(p);
++
++        if (store.phase === "first") {
++            this.a = pt;
++            store.setPhase("second");
++        } else if (store.phase === "second" && this.a) {
++            // two points on top of each other make no chain
++            if (Math.hypot(pt.x - this.a.x, pt.y - this.a.y) < 8 * Rect.ui)
++                return;
++            const bones = Bone.createChain(
++                this.scene,
++                this.a.x,
++                this.a.y,
++                pt.x,
++                pt.y,
++                store.segments,
++            );
++            if (bones.length === 0) return;
++            this.chain = bones;
++            this.builtSegments = bones.length;
++            this.a = null;
++            this.gfx.clear();
++            this.setGhost(this.prevGhost); // show the new bones normally while you adjust
++            store.setChain(bones);
++            store.setPhase("adjust");
++        }
++    }
++
++    private onMove(p: Input.Pointer) {
++        if (!this.running) return;
++        this.pointer = this.snap(p);
++    }
++
++    private onKey = (e: KeyboardEvent) => {
++        if (!this.running) return;
++        if (e.key !== "Escape" && e.key !== "Enter") return;
++        const t = e.target as HTMLElement | null;
++        if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
++        useBendyStore.getState().end(); // adjusting: keeps the chain; placing: cancels
++    };
++
++    // ------------------------------------------------------------------ preview
++
++    private draw() {
++        const g = this.gfx;
++        g.clear();
++        const { phase, segments } = useBendyStore.getState();
++        const ui = Rect.ui;
++        const pt = this.pointer;
++        if (phase === "adjust" || !pt) return;
++
++        if (phase === "first") {
++            g.lineStyle(1.5 * ui, 0xffd54f, 1);
++            g.strokeCircle(pt.x, pt.y, 7 * ui);
++            return;
++        }
++        const a = this.a;
++        if (!a) return;
++
++        // the line and where the segments will meet
++        g.lineStyle(2 * ui, 0xffd54f, 0.7);
++        g.beginPath();
++        g.moveTo(a.x, a.y);
++        g.lineTo(pt.x, pt.y);
++        g.strokePath();
++        for (let i = 0; i <= segments; i++) {
++            const t = i / segments;
++            const x = a.x + (pt.x - a.x) * t;
++            const y = a.y + (pt.y - a.y) * t;
++            const end = i === 0 || i === segments;
++            g.fillStyle(end ? 0xfff000 : 0xffffff, 1);
++            g.fillCircle(x, y, (end ? 6 : 4) * ui);
++            g.lineStyle(1 * ui, 0x000000, 0.8);
++            g.strokeCircle(x, y, (end ? 6 : 4) * ui);
++        }
++    }
++}
+diff --git a/src/game/game-components/bendy.ts b/src/game/game-components/bendy.ts
+new file mode 100644
+index 0000000..40f43c8
+--- /dev/null
++++ b/src/game/game-components/bendy.ts
+@@ -0,0 +1,58 @@
++import type { Scene } from "phaser";
++import { Bone } from "./objects/objetcs/Bone";
++import { Mesh } from "./objects/objetcs/Mesh";
++import { deleteObject } from "./objects/delete";
++import { IKConstraint } from "./ik";
++import { Rect } from "./objects/objetcs/Rect";
++
++/**
++ * Can this chain be rebuilt with another number of segments without losing anything?
++ * Not when bones hang off it (other than the chain itself), when something other than a mesh is attached to it,
++ * or when an IK uses one of its bones: those would be lost / broken by the rebuild.
++ */
++export function canResegment(chain: Bone[]): boolean {
++    if (chain.length === 0 || Bone.mode !== "setup") return false;
++    const set = new Set(chain);
++    for (const b of chain) {
++        if (b.children.some((c) => c.alive && !set.has(c))) return false;
++        if (b.attachments.some((a) => a instanceof Rect && !(a instanceof Mesh)))
++            return false;
++    }
++    return !IKConstraint.all.some(
++        (c) => set.has(c.boneA) || set.has(c.boneB),
++    );
++}
++
++/**
++ * Replace a chain by a straight one with `count` segments between the same two end points
++ * (the first bone's pivot and the last bone's tip). Meshes that were bound to the old chain are bound to the
++ * new one. Returns the new bones (root first), or the old ones when nothing could be done.
++ */
++export function resegmentChain(
++    scene: Scene,
++    chain: Bone[],
++    count: number,
++): Bone[] {
++    const live = chain.filter((b) => b.alive);
++    if (live.length === 0 || !canResegment(live)) return live;
++    const n = Math.max(1, Math.round(count));
++    if (n === live.length) return live;
++
++    const first = live[0];
++    const last = live[live.length - 1];
++    const ax = first.pivot.x;
++    const ay = first.pivot.y;
++    const bx = last.poll.x;
++    const by = last.poll.y;
++    const parent = first.parent; // an offset parent (a connected one would be part of the chain)
++    const label = first.name.replace(/\.1$/, "");
++    const meshes = [...Mesh.all].filter((m) => m.alive && m.usesAnyBone(live));
++
++    deleteObject(first); // the whole chain: nothing else hangs off it (see canResegment)
++    const bones = Bone.createChain(scene, ax, ay, bx, by, n, label);
++    if (bones.length === 0) return live;
++    if (parent && parent.alive) bones[0].parentTo(parent);
++    for (const m of meshes) m.bindToChain(bones);
++    Bone.setSelection([bones[0]]);
++    return bones;
++}
+diff --git a/src/game/game-components/mesh-editor.ts b/src/game/game-components/mesh-editor.ts
+index 6259e3c..0d27949 100644
+--- a/src/game/game-components/mesh-editor.ts
++++ b/src/game/game-components/mesh-editor.ts
+@@ -1,42 +1,20 @@
+ import type { Scene, GameObjects, Input } from "phaser";
+ import { Bone } from "./objects/objetcs/Bone";
+ import { Rect } from "./objects/objetcs/Rect";
+-import { useMeshEditStore, type MeshTool } from "../../store/mesh-edit-store";
++import { useMeshEditStore } from "../../store/mesh-edit-store";
+ import { useObjectsStore } from "../../store/object-store";
+ import { BoxSelect } from "./box-select";
+ import type { Mesh } from "./objects/objetcs/Mesh";
+ 
+-/** blue (0) -> cyan -> green -> yellow -> red (1) */
+-function heat(t: number): number {
+-    const h = (1 - Math.max(0, Math.min(1, t))) * 4; // 0..4
+-    const seg = Math.floor(h);
+-    const f = h - seg;
+-    const [r, g, b] =
+-        seg === 0
+-            ? [1, f, 0]
+-            : seg === 1
+-              ? [1 - f, 1, 0]
+-              : seg === 2
+-                ? [0, 1, f]
+-                : [0, 1 - f, 1];
+-    return (
+-        (Math.round(r * 255) << 16) |
+-        (Math.round(g * 255) << 8) |
+-        Math.round(b * 255)
+-    );
+-}
+-
+ /**
+- * Edits a mesh on the canvas (see mesh-edit-store for what is being edited):
+- *
+- *  vertices tool:
++ * Edits the vertices of a mesh on the canvas (see mesh-edit-store for what is being edited):
+  *    - drag a vertex to move it
+  *    - click an empty spot to add one
+  *    - Shift + click a vertex to delete it
+  *    - Ctrl + drag from one vertex to another to create a forced edge (orange)
+  *    - Shift + click near an edge to delete it
+- *  weights tool:  paint with the brush. It paints the active bone (pick it in the layers list). Alt flips
+- *                 add / remove while you hold it.
++ *
++ * (Weights are not edited here: a mesh follows a bendy chain automatically, see Mesh.bindToChain.)
+  *
+  * While it runs, bones, IK handles and every rectangle stop catching the mouse (so you can't drag them by accident)
+  * and box select is off. Esc, pose mode or deleting the mesh ends it.
+@@ -45,8 +23,6 @@ export class MeshEditor {
+     private scene: Scene;
+     private gfx: GameObjects.Graphics;
+     private mesh: Mesh | null = null;
+-    private tool: MeshTool = "vertices";
+-    private painting = false;
+     private dragging = -1;
+     private moved = false;
+     /** Ctrl+drag: vertex we started from when drawing a forced edge */
+@@ -93,8 +69,7 @@ export class MeshEditor {
+     }
+ 
+     private sync() {
+-        const { target, tool } = useMeshEditStore.getState();
+-        this.tool = tool;
++        const { target } = useMeshEditStore.getState();
+         if (target !== this.mesh) {
+             this.exit();
+             if (target) this.enter(target);
+@@ -129,7 +104,6 @@ export class MeshEditor {
+         Bone.selectionLocked = false;
+         this.setGhost(this.prevGhost);
+         this.mesh = null;
+-        this.painting = false;
+         this.dragging = -1;
+         this.linking = -1;
+         this.gfx.clear();
+@@ -150,12 +124,6 @@ export class MeshEditor {
+         this.pointer = { x: p.worldX, y: p.worldY };
+         const ev = p.event as MouseEvent;
+ 
+-        if (this.tool === "weights") {
+-            this.painting = true;
+-            this.dab(p);
+-            return;
+-        }
+-
+         const hit = mesh.vertexAt(p.worldX, p.worldY, 10 * Rect.ui);
+         if (hit >= 0) {
+             if (ev.shiftKey) {
+@@ -204,7 +172,7 @@ export class MeshEditor {
+         if (this.dragging >= 0) {
+             mesh.moveVertex(this.dragging, p.worldX, p.worldY);
+             this.moved = true;
+-        } else if (this.painting) this.dab(p);
++        }
+     }
+ 
+     private onUp() {
+@@ -224,30 +192,6 @@ export class MeshEditor {
+         this.dragging = -1;
+         this.linking = -1;
+         this.moved = false;
+-        this.painting = false;
+-    }
+-
+-    private dab(p: Input.Pointer) {
+-        const bone = Bone.active;
+-        const mesh = this.mesh;
+-        if (!mesh || !bone || !bone.alive) return;
+-        const { brush, strength, paint } = useMeshEditStore.getState();
+-        const alt = (p.event as MouseEvent).altKey;
+-        const mode = alt
+-            ? paint === "add"
+-                ? "remove"
+-                : paint === "remove"
+-                  ? "add"
+-                  : paint
+-            : paint;
+-        mesh.paintAt(
+-            p.worldX,
+-            p.worldY,
+-            brush * Rect.ui,
+-            bone.id,
+-            mode,
+-            strength,
+-        );
+     }
+ 
+     // ------------------------------------------------------------------ overlay
+@@ -297,28 +241,18 @@ export class MeshEditor {
+         }
+ 
+         // vertices
+-        const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+-        const hover =
+-            this.tool === "vertices" && this.pointer
+-                ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
+-                : -1;
++        const hover = this.pointer
++            ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
++            : -1;
+         pts.forEach((p, i) => {
+-            let color: number;
+-            if (this.tool === "weights") {
+-                const v = mesh.vertices[i];
+-                color =
+-                    !bone || v.weights.length === 0
+-                        ? 0x555555
+-                        : heat(mesh.weightOf(i, bone.id));
+-            } else
+-                color =
+-                    i === this.linking
+-                        ? 0xff9800
+-                        : mesh.isCornerVertex(i)
+-                          ? 0xffb300
+-                          : i === hover
+-                            ? 0xffffff
+-                            : 0x4fc3f7;
++            const color =
++                i === this.linking
++                    ? 0xff9800
++                    : mesh.isCornerVertex(i)
++                      ? 0xffb300
++                      : i === hover
++                        ? 0xffffff
++                        : 0x4fc3f7;
+             g.fillStyle(color, 1);
+             g.fillCircle(
+                 p.x,
+@@ -332,16 +266,6 @@ export class MeshEditor {
+                 (i === hover || i === this.linking ? 6 : 4.5) * ui,
+             );
+         });
+-
+-        // brush
+-        if (this.tool === "weights" && this.pointer) {
+-            g.lineStyle(1.5 * ui, 0xffd54f, 1);
+-            g.strokeCircle(
+-                this.pointer.x,
+-                this.pointer.y,
+-                useMeshEditStore.getState().brush * ui,
+-            );
+-        }
+     }
+ }
+ 
+diff --git a/src/game/game-components/objects/objetcs/Bone.ts b/src/game/game-components/objects/objetcs/Bone.ts
+index c8480b4..02bd8e4 100644
+--- a/src/game/game-components/objects/objetcs/Bone.ts
++++ b/src/game/game-components/objects/objetcs/Bone.ts
+@@ -136,6 +136,8 @@ export class Bone {
+ 
+     length: number;
+     minLength = 10;
++    /** a bone made by createChain is never shorter than this */
++    static readonly MIN_LENGTH = 10;
+ 
+     /** angle relative to the parent (or the world angle for a root bone) */
+     rel = 0;
+@@ -424,7 +426,72 @@ export class Bone {
+ 
+     // ---------- hierarchy operations ----------
+ 
+-    private createChild() {
++    // ---------- bendy chains ----------
++
++    /** how many bendy chains were made (only used for naming) */
++    private static bendyCount = 0;
++
++    /**
++     * Bendy bone: `count` connected bones laid end to end on the straight line from (ax, ay) to (bx, by).
++     * They are ordinary bones (so they can be rotated, keyed, exported and posed one by one); each one
++     * continues the one before it, so rotating a segment bends everything after it.
++     * Returns the bones root first. Setup mode only.
++     */
++    static createChain(
++        scene: Scene,
++        ax: number,
++        ay: number,
++        bx: number,
++        by: number,
++        count: number,
++        label?: string,
++    ): Bone[] {
++        if (Bone.mode !== "setup") return [];
++        const n = Math.max(1, Math.round(count));
++        const dx = bx - ax;
++        const dy = by - ay;
++        const segLength = Math.max(Bone.MIN_LENGTH, Math.hypot(dx, dy) / n);
++
++        label = label ?? `Bendy ${++Bone.bendyCount}`;
++        const root = new Bone(scene, ax, ay, segLength);
++        root.rel = Math.atan2(dy, dx); // a root's angle is its world angle
++        root.name = n === 1 ? label : `${label}.1`;
++        const bones: Bone[] = [root];
++        for (let i = 1; i < n; i++) {
++            const child = bones[i - 1].createChild(); // connected, continues in the same direction
++            child.length = segLength;
++            child.name = `${label}.${i + 1}`;
++            bones.push(child);
++        }
++        root.layout(); // positions every segment and tells the UI
++        return bones;
++    }
++
++    /**
++     * The straight run of connected bones that `bone` is part of, root first.
++     * Goes up while a bone is glued to its parent's tip, then down along connected children
++     * (taking the branch that leads to `bone` when there is a fork).
++     */
++    static chainOf(bone: Bone): Bone[] {
++        let top: Bone = bone;
++        while (top.parent && top.connected) top = top.parent;
++
++        const out: Bone[] = [top];
++        let cur: Bone = top;
++        for (;;) {
++            const kids = cur.children.filter((c) => c.alive && c.connected);
++            if (kids.length === 0) break;
++            const next: Bone =
++                kids.find((k) => k === bone || bone.isDescendantOf(k)) ??
++                kids[0];
++            out.push(next);
++            cur = next;
++        }
++        return out;
++    }
++
++
++    createChild() {
+         return new Bone(
+             this.scene,
+             this.poll.x,
+diff --git a/src/game/game-components/objects/objetcs/Mesh.ts b/src/game/game-components/objects/objetcs/Mesh.ts
+index 73ea6d5..4fea363 100644
+--- a/src/game/game-components/objects/objetcs/Mesh.ts
++++ b/src/game/game-components/objects/objetcs/Mesh.ts
+@@ -4,17 +4,14 @@ import { Bone } from "./Bone";
+ import type { sprite_config } from "../configuration";
+ import {
+     MAX_GRID,
+-    autoWeights,
+     barycentric,
++    chainWeights,
+     constrainedDelaunay,
+     edgeKey,
+     isCorner,
+     keepOpaqueTriangles,
+     makeGrid,
+     mixWeights,
+-    neighborLists,
+-    paintWeight,
+-    smoothWeight,
+     snapUnit,
+     toBoneLocal,
+     type Weight,
+@@ -54,14 +51,14 @@ export type mesh_config = sprite_config & {
+     rows?: number;
+ };
+ 
+-/** how the weight brush works */
+-export type PaintMode = "add" | "remove" | "smooth";
+-
+ const clampGrid = (n: number) =>
+     Math.max(1, Math.min(MAX_GRID, Math.round(n) || 1));
+ 
+ /**
+- * A skinned mesh: textured triangles whose vertices follow one or more bones.
++ * A skinned mesh: textured triangles whose vertices follow the bones of a bendy chain.
++ *
++ * The weights are never painted by hand: bindToChain() works them out from where each vertex sits along the chain
++ * (see chainWeights in mesh-math), so the picture bends smoothly wherever two bone segments meet.
+  *
+  * Same pattern as Sprite: an invisible Rect does all the editing (handles, pivot, dragging, layers, the single
+  * "controlled by" bone) and a Phaser Mesh2D draws the picture on top of it.
+@@ -104,7 +101,6 @@ export class Mesh extends Rect {
+     private bindBones: (Bone | null)[][] = [];
+     private bindX: number[][] = [];
+     private bindY: number[][] = [];
+-    private neighbors: number[][] | null = null;
+     /** is the picture opaque here? (unit space) undefined = not read yet, null = can't be read (everything counts as opaque) */
+     private opaque: ((x: number, y: number) => boolean) | null | undefined;
+     private readonly texScene: Scene;
+@@ -145,7 +141,6 @@ export class Mesh extends Rect {
+         this.vertices = verts.map((v) => ({ ...v, weights: [] }));
+         this.edges = [];
+         this.indices = this.trimmed(tris);
+-        this.neighbors = null;
+         this.bound = false;
+         this.rebuildGeometry();
+         this.syncMesh();
+@@ -273,7 +268,6 @@ export class Mesh extends Rect {
+         this.indices = this.trimmed(
+             constrainedDelaunay(this.vertices, this.edges),
+         );
+-        this.neighbors = null;
+         this.rebuildGeometry();
+         this.syncMesh();
+         this.onChange?.(this);
+@@ -398,6 +392,7 @@ export class Mesh extends Rect {
+         v.v = p.y + 0.5;
+         this.mesh.vertices[i * 4 + 2] = v.u;
+         this.mesh.vertices[i * 4 + 3] = v.v;
++        this.reweight(); // the vertex sits somewhere else along the chain now
+         this.syncMesh();
+         this.onChange?.(this);
+     }
+@@ -454,6 +449,7 @@ export class Mesh extends Rect {
+             weights,
+         });
+         this.retriangulate();
++        this.reweight();
+         return this.vertices.length - 1;
+     }
+ 
+@@ -474,62 +470,6 @@ export class Mesh extends Rect {
+         return true;
+     }
+ 
+-    // ------------------------------------------------------------------
+-    // Weight painting (setup mode)
+-    // ------------------------------------------------------------------
+-
+-    /** how much of `boneId` a vertex has (0 if it has none) */
+-    weightOf(i: number, boneId: string): number {
+-        return (
+-            this.vertices[i]?.weights.find((w) => w.boneId === boneId)
+-                ?.weight ?? 0
+-        );
+-    }
+-
+-    /**
+-     * One dab of the brush at a world point. Vertices closer than `radius` are changed, most in the middle.
+-     *  add: more of the bone, remove: less of it, smooth: blend towards the neighbouring vertices.
+-     */
+-    paintAt(
+-        wx: number,
+-        wy: number,
+-        radius: number,
+-        boneId: string,
+-        mode: PaintMode,
+-        strength: number,
+-    ) {
+-        if (this.locked || Bone.mode !== "setup" || radius <= 0) return;
+-        if (mode === "smooth" && !this.neighbors)
+-            this.neighbors = neighborLists(this.vertices.length, this.indices);
+-        const nb = this.neighbors;
+-
+-        const next = new Map<number, VertexWeight[]>();
+-        this.vertices.forEach((v, i) => {
+-            const p = this.rigidPoint(v);
+-            const d = Math.hypot(p.x - wx, p.y - wy);
+-            if (d > radius) return;
+-            const amount = strength * (1 - (d / radius) ** 2);
+-            if (mode === "add")
+-                next.set(i, paintWeight(v.weights, boneId, amount));
+-            else if (mode === "remove")
+-                next.set(i, paintWeight(v.weights, boneId, -amount));
+-            else
+-                next.set(
+-                    i,
+-                    smoothWeight(
+-                        v.weights,
+-                        (nb?.[i] ?? []).map((j) => this.vertices[j].weights),
+-                        Math.min(1, amount),
+-                    ),
+-                );
+-        });
+-        if (next.size === 0) return;
+-        // applied after the loop so "smooth" reads the weights from before this dab
+-        for (const [i, w] of next) this.vertices[i].weights = w;
+-        this.syncMesh();
+-        this.onChange?.(this);
+-    }
+-
+     // ------------------------------------------------------------------
+     // Weights
+     // ------------------------------------------------------------------
+@@ -540,14 +480,19 @@ export class Mesh extends Rect {
+     }
+ 
+     /**
+-     * Give every vertex weights from the bones that are nearest to it (setup mode only).
+-     * Distance is measured to the whole bone, from its base to its tip.
++     * Bind the mesh to a bendy chain (bones in order, root first; setup mode only).
++     * Every vertex gets the one or two bones of the chain that sit beside it, blended smoothly from one to the next.
++     *
++     * A mesh that is still a plain grid gets enough rows / columns along the chain to bend nicely. A mesh whose
++     * vertices were placed or moved by hand keeps them exactly as they are.
+      */
+-    autoWeight(bones: Bone[], maxBones = 2) {
++    bindToChain(chain: Bone[]) {
+         if (this.locked || Bone.mode !== "setup") return;
+-        const live = bones.filter((b) => b.alive);
++        const live = chain.filter((b) => b.alive);
+         if (live.length === 0) return;
+ 
++        this.refineAlong(live);
++
+         const segs = live.map((b) => ({
+             id: b.id,
+             ax: b.pivot.x,
+@@ -555,18 +500,71 @@ export class Mesh extends Rect {
+             bx: b.poll.x,
+             by: b.poll.y,
+         }));
+-        const size = Math.max(this.rect.displayWidth, this.rect.displayHeight);
+-        const w = autoWeights(
++        const w = chainWeights(
+             this.vertices.map((v) => this.rigidPoint(v)),
+             segs,
+-            maxBones,
+-            size * 0.02,
+         );
+         this.vertices.forEach((v, i) => (v.weights = w[i]));
+         this.syncMesh();
+         this.onChange?.(this);
+     }
+ 
++    /** vertices were added / moved: work the weights out again for the chain this mesh is already bound to */
++    private reweight() {
++        const id = this.vertices.find((v) => v.weights.length > 0)?.weights[0]
++            .boneId;
++        if (!id) return;
++        let bone: Bone | undefined;
++        for (const b of Bone.all) if (b.alive && b.id === id) bone = b;
++        if (bone) this.bindToChain(Bone.chainOf(bone));
++    }
++
++    /** the number of bones this mesh is bound to (0 = rigid) */
++    get boundBoneCount(): number {
++        const ids = new Set<string>();
++        for (const v of this.vertices) for (const w of v.weights) ids.add(w.boneId);
++        return ids.size;
++    }
++
++    /** true if any vertex follows one of these bones */
++    usesAnyBone(bones: Bone[]): boolean {
++        const ids = new Set(bones.map((b) => b.id));
++        return this.vertices.some((v) => v.weights.some((w) => ids.has(w.boneId)));
++    }
++
++    /**
++     * Make sure a plain grid has about four rows per bone along the chain's direction (and a few across).
++     * Does nothing once the vertices were edited by hand (extra / moved vertices or forced edges).
++     */
++    private refineAlong(chain: Bone[]) {
++        const plainGrid =
++            this.edges.length === 0 &&
++            this.vertices.length === (this.cols + 1) * (this.rows + 1);
++        if (!plainGrid) return;
++
++        // chain direction, from the first pivot to the last tip, in the rectangle's own axes
++        const first = chain[0];
++        const last = chain[chain.length - 1];
++        const r = this.rect.rotation;
++        const dx = last.poll.x - first.pivot.x;
++        const dy = last.poll.y - first.pivot.y;
++        const lx = dx * Math.cos(r) + dy * Math.sin(r);
++        const ly = -dx * Math.sin(r) + dy * Math.cos(r);
++        const alongX = Math.abs(lx) * this.rect.displayWidth >= Math.abs(ly) * this.rect.displayHeight;
++
++        const want = clampGrid(chain.length * 4);
++        const across = 4;
++        const cols = alongX ? want : across;
++        const rows = alongX ? across : want;
++        if (cols <= this.cols && rows <= this.rows) return;
++        this.cols = Math.max(this.cols, cols);
++        this.rows = Math.max(this.rows, rows);
++        const { verts, tris } = makeGrid(this.cols, this.rows);
++        this.vertices = verts.map((v) => ({ ...v, weights: [] }));
++        this.indices = this.trimmed(tris);
++        this.rebuildGeometry();
++    }
++
+     /** back to a rigid mesh (setup mode only) */
+     clearWeights() {
+         if (this.locked) return;
+@@ -791,8 +789,7 @@ export class Mesh extends Rect {
+             }));
+             this.indices = [...s.indices];
+             this.edges = (s.edges ?? []).map(([a, b]) => [a, b]);
+-            this.neighbors = null;
+-            this.rebuildGeometry();
++                this.rebuildGeometry();
+         }
+         this.bound = false;
+         this.syncMesh();
+diff --git a/src/game/game-components/objects/objetcs/mesh-math.ts b/src/game/game-components/objects/objetcs/mesh-math.ts
+index d825d6d..c87908a 100644
+--- a/src/game/game-components/objects/objetcs/mesh-math.ts
++++ b/src/game/game-components/objects/objetcs/mesh-math.ts
+@@ -72,38 +72,61 @@ export function distToSegment(
+ }
+ 
+ /**
+- * Weights for every point: the `maxBones` nearest bones (measured to the whole bone, not just its base),
+- * each pulling with 1 / distance². `soft` keeps a point that lies right on a bone from ignoring all the others.
++ * Bendy-bone weights. `chain` is the bones of one bendy chain in order (root first), as line segments in world
++ * space (setup pose). Every point is projected onto the chain; where it lands decides which bones pull on it:
++ *
++ *  - Each bone has its full say at the middle of its own segment.
++ *  - Between two neighbouring middles the pull passes smoothly from one bone to the next, so the picture bends
++ *    like a rope instead of folding at the joints.
++ *  - Before the first middle / after the last one the end bone has it all.
++ *
++ * A point never gets more than two bones, and the two weights add up to 1. No painting needed.
+  */
+-export function autoWeights(
++export function chainWeights(
+     points: { x: number; y: number }[],
+-    bones: BoneSegment[],
+-    maxBones: number,
+-    soft: number,
++    chain: BoneSegment[],
+ ): Weight[][] {
+-    if (bones.length === 0) return points.map(() => []);
++    const n = chain.length;
++    if (n === 0) return points.map(() => []);
++    if (n === 1) return points.map(() => [{ boneId: chain[0].id, weight: 1 }]);
++
+     return points.map((p) => {
+-        const near = bones
+-            .map((b) => ({
+-                id: b.id,
+-                d: distToSegment(p.x, p.y, b.ax, b.ay, b.bx, b.by),
+-            }))
+-            .sort((a, b) => a.d - b.d)
+-            .slice(0, Math.max(1, maxBones));
+-        const raw = near.map((n) => ({
+-            boneId: n.id,
+-            weight: 1 / (n.d * n.d + soft * soft),
+-        }));
+-        const sum = raw.reduce((s, w) => s + w.weight, 0);
+-        // tiny pulls are noise: drop them and share their weight out
+-        const kept = raw
+-            .map((w) => ({ ...w, weight: w.weight / sum }))
+-            .filter((w) => w.weight >= 0.02);
+-        const keptSum = kept.reduce((s, w) => s + w.weight, 0);
+-        return kept.map((w) => ({
+-            boneId: w.boneId,
+-            weight: w.weight / keptSum,
+-        }));
++        // where along the chain is the closest point? u = segment index + how far along that segment (0..1)
++        let bestD = Infinity;
++        let u = 0;
++        for (let i = 0; i < n; i++) {
++            const s = chain[i];
++            const dx = s.bx - s.ax;
++            const dy = s.by - s.ay;
++            const len2 = dx * dx + dy * dy;
++            const t =
++                len2 < 1e-9
++                    ? 0
++                    : Math.max(
++                          0,
++                          Math.min(
++                              1,
++                              ((p.x - s.ax) * dx + (p.y - s.ay) * dy) / len2,
++                          ),
++                      );
++            const d = Math.hypot(p.x - (s.ax + t * dx), p.y - (s.ay + t * dy));
++            if (d < bestD) {
++                bestD = d;
++                u = i + t;
++            }
++        }
++
++        // u is measured in segments; the middle of bone k is at k + 0.5
++        const m = u - 0.5;
++        if (m <= 0) return [{ boneId: chain[0].id, weight: 1 }];
++        if (m >= n - 1) return [{ boneId: chain[n - 1].id, weight: 1 }];
++        const k = Math.floor(m);
++        const f = m - k;
++        if (f < 1e-4) return [{ boneId: chain[k].id, weight: 1 }];
++        return [
++            { boneId: chain[k].id, weight: 1 - f },
++            { boneId: chain[k + 1].id, weight: f },
++        ];
+     });
+ }
+ 
+@@ -462,23 +485,8 @@ export function barycentric(
+     return [wa, wb, 1 - wa - wb];
+ }
+ 
+-/** for every vertex, the vertices it shares a triangle edge with */
+-export function neighborLists(vertexCount: number, tris: number[]): number[][] {
+-    const sets: Set<number>[] = Array.from(
+-        { length: vertexCount },
+-        () => new Set(),
+-    );
+-    for (let t = 0; t < tris.length; t += 3) {
+-        const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
+-        sets[a].add(b).add(c);
+-        sets[b].add(a).add(c);
+-        sets[c].add(a).add(b);
+-    }
+-    return sets.map((s) => [...s]);
+-}
+-
+ // ---------------------------------------------------------------------------
+-// Weight editing
++// Weight helpers (used when a vertex is added inside a bound mesh)
+ // ---------------------------------------------------------------------------
+ 
+ /** a vertex can be pulled by at most this many bones */
+@@ -502,53 +510,6 @@ export function normalizeWeights(ws: Weight[], max = MAX_INFLUENCES): Weight[] {
+     return kept.map((w) => ({ boneId: w.boneId, weight: w.weight / keptSum }));
+ }
+ 
+-/**
+- * Paint: push one bone's weight up (amount > 0) or down (amount < 0) and share the difference with the other bones,
+- * so the weights keep adding up to 1. A vertex that has no weights yet goes straight to full weight on that bone.
+- */
+-export function paintWeight(
+-    ws: Weight[],
+-    boneId: string,
+-    amount: number,
+-): Weight[] {
+-    const cur = ws.find((w) => w.boneId === boneId)?.weight ?? 0;
+-    const next = Math.max(0, Math.min(1, cur + amount));
+-    const others = ws.filter((w) => w.boneId !== boneId);
+-    const osum = others.reduce((s, w) => s + w.weight, 0);
+-
+-    if (next <= 1e-4) return normalizeWeights(others);
+-    if (osum < 1e-9) {
+-        // no other bone: a fresh vertex goes straight to full weight, but a vertex that already has this bone
+-        // keeps the partial value so Remove can lower it step by step (the rest follows the rectangle, rigid)
+-        return cur > 0 ? [{ boneId, weight: next }] : [{ boneId, weight: 1 }];
+-    }
+-    const scale = (1 - next) / osum;
+-    return normalizeWeights([
+-        { boneId, weight: next },
+-        ...others.map((w) => ({ boneId: w.boneId, weight: w.weight * scale })),
+-    ]);
+-}
+-
+-/** blend a vertex's weights towards the average of its neighbours' weights (t = 0..1) */
+-export function smoothWeight(
+-    own: Weight[],
+-    neighbours: Weight[][],
+-    t: number,
+-): Weight[] {
+-    if (neighbours.length === 0) return own;
+-    const acc = new Map<string, number>();
+-    for (const w of own)
+-        acc.set(w.boneId, (acc.get(w.boneId) ?? 0) + w.weight * (1 - t));
+-    const share = t / neighbours.length;
+-    for (const ws of neighbours)
+-        for (const w of ws)
+-            acc.set(w.boneId, (acc.get(w.boneId) ?? 0) + w.weight * share);
+-    // a neighbour without weights pulls towards "no bone" and removes some of the total: normalising puts it back
+-    return normalizeWeights(
+-        [...acc].map(([boneId, weight]) => ({ boneId, weight })),
+-    );
+-}
+-
+ /** the weights of a new vertex placed inside a triangle: its three corners' weights mixed by barycentric coordinates */
+ export function mixWeights(corners: Weight[][], coords: number[]): Weight[] {
+     const acc = new Map<string, number>();
+diff --git a/src/game/scenes/Game.ts b/src/game/scenes/Game.ts
+index 338da05..7f2e060 100644
+--- a/src/game/scenes/Game.ts
++++ b/src/game/scenes/Game.ts
+@@ -12,6 +12,8 @@ import { Rect } from "../game-components/objects/objetcs/Rect";
+ import { Bone } from "../game-components/objects/objetcs/Bone";
+ import { Mesh } from "../game-components/objects/objetcs/Mesh";
+ import { MeshEditor } from "../game-components/mesh-editor";
++import { BendyTool } from "../game-components/bendy-tool";
++import { useBendyStore } from "../../store/bendy-store";
+ import { useMeshEditStore } from "../../store/mesh-edit-store";
+ import { BoxSelect } from "../game-components/box-select";
+ 
+@@ -22,6 +24,7 @@ export class Game extends Scene {
+     private unsubMode: (() => void) | null = null;
+     private boxSelect: BoxSelect | null = null;
+     private meshEditor: MeshEditor | null = null;
++    private bendyTool: BendyTool | null = null;
+ 
+     constructor() {
+         super("Game");
+@@ -119,6 +122,7 @@ export class Game extends Scene {
+     update() {
+         Mesh.updateAll();
+         this.meshEditor?.update();
++        this.bendyTool?.update();
+     }
+ 
+     create() {
+@@ -142,6 +146,7 @@ export class Game extends Scene {
+         this.EventHandler.handleEvents();
+         this.boxSelect = new BoxSelect(this);
+         this.meshEditor = new MeshEditor(this, (on) => this.setGhost(on));
++        this.bendyTool = new BendyTool(this, (on) => this.setGhost(on));
+         animation.init(this, this.objectBuilder);
+         history.init(this, this.objectBuilder);
+         // Register scene for manual Save / Load (no auto-restore on refresh)
+@@ -186,6 +191,9 @@ export class Game extends Scene {
+             useMeshEditStore.getState().end();
+             this.meshEditor?.destroy();
+             this.meshEditor = null;
++            useBendyStore.getState().end();
++            this.bendyTool?.destroy();
++            this.bendyTool = null;
+             this.boxSelect?.destroy();
+             this.boxSelect = null;
+             Rect.setGroup([]);
+diff --git a/src/store/bendy-store.ts b/src/store/bendy-store.ts
+new file mode 100644
+index 0000000..5eb05bf
+--- /dev/null
++++ b/src/store/bendy-store.ts
+@@ -0,0 +1,40 @@
++import { create } from "zustand";
++import type { Bone } from "../game/game-components/objects/objetcs/Bone";
++
++/**
++ * off      = the tool is not running
++ * first    = waiting for the first point
++ * second   = waiting for the second point (a preview line follows the mouse)
++ * adjust   = the chain exists; change the number of segments until it feels right, then Done
++ */
++export type BendyPhase = "off" | "first" | "second" | "adjust";
++
++export const MAX_SEGMENTS = 30;
++const clamp = (n: number) =>
++    Math.max(1, Math.min(MAX_SEGMENTS, Math.round(n) || 1));
++
++type bendy_store_type = {
++    phase: BendyPhase;
++    /** how many bone segments the chain gets between the two points */
++    segments: number;
++    /** the chain made by this run of the tool (root first), only while adjusting */
++    chain: Bone[];
++
++    begin: () => void;
++    end: () => void;
++    setSegments: (n: number) => void;
++    setPhase: (p: BendyPhase) => void;
++    setChain: (c: Bone[]) => void;
++};
++
++export const useBendyStore = create<bendy_store_type>()((set) => ({
++    phase: "off",
++    segments: 4,
++    chain: [],
++
++    begin: () => set({ phase: "first", chain: [] }),
++    end: () => set({ phase: "off", chain: [] }),
++    setSegments: (n) => set({ segments: clamp(n) }),
++    setPhase: (phase) => set({ phase }),
++    setChain: (chain) => set({ chain }),
++}));
+diff --git a/src/store/mesh-edit-store.ts b/src/store/mesh-edit-store.ts
+index a3ab5b6..b5419ec 100644
+--- a/src/store/mesh-edit-store.ts
++++ b/src/store/mesh-edit-store.ts
+@@ -1,41 +1,15 @@
+ import { create } from "zustand";
+-import type {
+-    Mesh,
+-    PaintMode,
+-} from "../game/game-components/objects/objetcs/Mesh";
++import type { Mesh } from "../game/game-components/objects/objetcs/Mesh";
+ 
+-export type MeshTool = "vertices" | "weights";
+-
+-/** the mesh that is being edited on the canvas, and the settings of the tools */
++/** the mesh whose vertices are being edited on the canvas (null = not editing) */
+ type mesh_edit_store_type = {
+-    /** null = not editing a mesh */
+     target: Mesh | null;
+-    tool: MeshTool;
+-    /** brush radius, in screen pixels (it keeps its size when you zoom) */
+-    brush: number;
+-    /** how much one dab changes a weight, 0..1 */
+-    strength: number;
+-    paint: PaintMode;
+-
+-    begin: (mesh: Mesh, tool: MeshTool) => void;
++    begin: (mesh: Mesh) => void;
+     end: () => void;
+-    setTool: (tool: MeshTool) => void;
+-    setBrush: (px: number) => void;
+-    setStrength: (s: number) => void;
+-    setPaint: (p: PaintMode) => void;
+ };
+ 
+ export const useMeshEditStore = create<mesh_edit_store_type>()((set) => ({
+     target: null,
+-    tool: "weights",
+-    brush: 40,
+-    strength: 0.15,
+-    paint: "add",
+-
+-    begin: (mesh, tool) => set({ target: mesh, tool }),
++    begin: (mesh) => set({ target: mesh }),
+     end: () => set({ target: null }),
+-    setTool: (tool) => set({ tool }),
+-    setBrush: (px) => set({ brush: Math.max(5, Math.min(300, px)) }),
+-    setStrength: (s) => set({ strength: Math.max(0.01, Math.min(1, s)) }),
+-    setPaint: (paint) => set({ paint }),
+ }));
