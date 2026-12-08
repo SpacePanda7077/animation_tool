@@ -4,27 +4,27 @@ import { Rect } from "./objects/objetcs/Rect";
 import { useMeshEditStore } from "../../store/mesh-edit-store";
 import { useObjectsStore } from "../../store/object-store";
 import { BoxSelect } from "./box-select";
-import type { Mesh } from "./objects/objetcs/Mesh";
+import { Mesh } from "./objects/objetcs/Mesh";
+import { boneColor } from "./objects/objetcs/mesh-tools";
 import { distToSegment, snapUnit } from "./objects/objetcs/mesh-math";
 
 /**
- * Mesh editing on the canvas, one tool at a time:
- *  - outline: click around the picture, click the first point (or Enter) to close. Drag a point to move it,
- *    Backspace removes the last one.
- *  - bones: click bones to pick / unpick them, then "Generate segments" in the inspector.
- *  - vertices (below).
- *
- * Edits the vertices of a mesh on the canvas (see mesh-edit-store for what is being edited):
- *    - drag a vertex to move it
- *    - click an empty spot to add one
- *    - Shift + click a vertex to delete it
- *    - Ctrl + drag from one vertex to another to create a forced edge (orange)
- *    - Shift + click near an edge to delete it
- *
- * (Weights are not edited here: a mesh follows a bendy chain automatically, see Mesh.bindToChain.)
+ * Spine-style mesh editing on the canvas (see mesh-edit-store for the tool in use):
+ *  - modify: drag a vertex.
+ *  - create: like Spine. Click = new vertex. Drag = a forced edge (orange): it can start and end on a vertex,
+ *            the outline or an empty spot (vertices are made as needed). Shift = no snapping on press,
+ *            horizontal / vertical while dragging.
+ *  - double click a vertex (modify / create) deletes it; right click cycles modify -> create -> delete.
+ *  - delete: click a vertex or an orange edge.
+ *  - new:    click around the picture, click the first point or press Enter; the mesh is generated.
+ *            Backspace removes the last point.
+ *  - bind:   click bones to bind / unbind them.
+ *  - paint:  drag to give the chosen bone more weight (Shift = less).
  *
  * While it runs, bones, IK handles and every rectangle stop catching the mouse (so you can't drag them by accident)
  * and box select is off. Esc, pose mode or deleting the mesh ends it.
+ *
+ * It also draws the bones of the selected mesh in their colours, so you can see which belong to it.
  */
 export class MeshEditor {
     private scene: Scene;
@@ -32,8 +32,14 @@ export class MeshEditor {
     private mesh: Mesh | null = null;
     private dragging = -1;
     private moved = false;
-    /** Ctrl+drag: vertex we started from when drawing a forced edge */
-    private linking = -1;
+    private painting = false;
+    /** where the dragged vertex was */
+    private from: { x: number; y: number } | null = null;
+    /** create tool: where the press started (world) */
+    private stroke: { x: number; y: number; snap: boolean } | null = null;
+    /** Shift is held while dragging a stroke */
+    private straight = false;
+    private lastClick = { time: 0, vertex: -1 };
     private pointer: { x: number; y: number } | null = null;
     private prevGhost = false;
     private disabled: Rect[] = [];
@@ -50,12 +56,14 @@ export class MeshEditor {
         scene.input.on("pointerup", this.onUp, this);
         scene.input.on("pointerupoutside", this.onUp, this);
         window.addEventListener("keydown", this.onKey);
+        window.addEventListener("contextmenu", this.onMenu);
         this.unsub = useMeshEditStore.subscribe(() => this.sync());
     }
 
     destroy() {
         this.unsub();
         window.removeEventListener("keydown", this.onKey);
+        window.removeEventListener("contextmenu", this.onMenu);
         const input = this.scene.input;
         input?.off("pointerdown", this.onDown, this);
         input?.off("pointermove", this.onMove, this);
@@ -67,7 +75,13 @@ export class MeshEditor {
 
     /** every frame: redraw the overlay, and stop if editing no longer makes sense */
     update() {
-        if (!this.mesh) return;
+        if (!this.mesh) {
+            this.gfx.clear();
+            const sel = useObjectsStore.getState().selected;
+            if (sel instanceof Mesh && sel.alive && !sel.hidden)
+                this.drawBones(sel);
+            return;
+        }
         if (useObjectsStore.getState().mode !== "setup" || !this.mesh.alive) {
             useMeshEditStore.getState().end();
             return;
@@ -112,7 +126,8 @@ export class MeshEditor {
         this.setGhost(this.prevGhost);
         this.mesh = null;
         this.dragging = -1;
-        this.linking = -1;
+        this.stroke = null;
+        this.painting = false;
         this.gfx.clear();
     }
 
@@ -121,98 +136,163 @@ export class MeshEditor {
         const t = e.target as HTMLElement | null;
         if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
         const s = useMeshEditStore.getState();
-        if (e.key === "Escape") s.end();
-        if (s.tool !== "outline") return;
-        if (e.key === "Enter" && s.draft.length >= 3) this.closeOutline();
-        if (e.key === "Backspace") s.setDraft(s.draft.slice(0, -1));
+        if (e.key === "Escape") {
+            // first Esc drops a half drawn outline, the next one leaves the editor
+            if (s.draft.length) s.set({ draft: [] });
+            else s.end();
+        }
+        if (s.tool !== "new") return;
+        if (e.key === "Enter") s.finishOutline();
+        if (e.key === "Backspace") s.set({ draft: s.draft.slice(0, -1) });
     };
 
-    // ------------------------------------------------------------------ outline and bones
+    // ------------------------------------------------------------------ pointer
 
-    private closeOutline() {
-        const s = useMeshEditStore.getState();
-        s.setDraft(s.draft, true);
-        s.setTool("bones");
-    }
+    /** right click switches tools while editing, so no browser menu on the canvas */
+    private onMenu = (e: Event) => {
+        const t = e.target as HTMLElement | null;
+        if (this.mesh && t?.tagName === "CANVAS") e.preventDefault();
+    };
 
-    /** the draft point under the mouse, or -1 */
-    private draftAt(x: number, y: number): number {
-        const mesh = this.mesh!;
-        return useMeshEditStore.getState().draft.findIndex((v) => {
-            const p = mesh.rigidPoint(v);
-            return Math.hypot(p.x - x, p.y - y) <= 10 * Rect.ui;
-        });
-    }
-
-    private outlineDown(x: number, y: number) {
-        const s = useMeshEditStore.getState();
-        const hit = this.draftAt(x, y);
-        if (hit === 0 && !s.closed && s.draft.length >= 3) {
-            this.closeOutline();
-        } else if (hit >= 0) {
-            this.dragging = hit;
-        } else if (!s.closed) {
-            const u = this.mesh!.unitFromWorld(x, y);
-            s.setDraft([...s.draft, snapUnit(u.x, u.y)]); // kept inside the picture
+    /** where the stroke being dragged would end (Shift keeps it level or upright) */
+    private strokeEnd() {
+        const from = this.stroke!;
+        let { x, y } = this.pointer!;
+        if (this.straight) {
+            if (Math.abs(x - from.x) > Math.abs(y - from.y)) y = from.y;
+            else x = from.x;
         }
+        return { x, y };
     }
 
-    /** click near a bone to pick or unpick it */
-    private bonesDown(x: number, y: number) {
+    /** let go in the create tool: a click adds a vertex, a drag adds a forced edge */
+    private finishStroke() {
+        const mesh = this.mesh!;
+        const from = this.stroke!;
+        const to = this.strokeEnd();
+        const ui = Rect.ui;
+        const a = mesh.spotAt(from.x, from.y, ui, from.snap);
+        if (!a) return;
+        if (Math.hypot(to.x - from.x, to.y - from.y) < 5 * ui) {
+            if (a.vertex < 0) mesh.vertexFor(from.x, from.y, ui, from.snap);
+            return;
+        }
+        const b = mesh.spotAt(to.x, to.y, ui);
+        if (!b || (a.vertex >= 0 && a.vertex === b.vertex)) return;
+        // check first, so a refused line leaves no stray vertices behind
+        if (!mesh.canConnect(a, b)) {
+            useMeshEditStore.getState().set({
+                notice: "An edge can't leave the shape, follow the outline or cross another edge.",
+            });
+            return;
+        }
+        const i = mesh.vertexFor(a.x, a.y, ui, from.snap);
+        const j = mesh.vertexFor(b.x, b.y, ui);
+        if (i >= 0 && j >= 0 && i !== j) mesh.addEdge(i, j);
+    }
+
+    /** the bone under the mouse, or null */
+    private boneAt(x: number, y: number): Bone | null {
         let best: Bone | null = null;
         let bestD = 10 * Rect.ui;
         for (const b of Bone.all) {
-            if (!b.alive) continue;
+            if (!b.alive || b.hidden) continue;
             const d = distToSegment(x, y, b.pivot.x, b.pivot.y, b.poll.x, b.poll.y);
             if (d <= bestD) {
                 bestD = d;
                 best = b;
             }
         }
-        if (best) useMeshEditStore.getState().toggleBone(best);
+        return best;
     }
 
-    // ------------------------------------------------------------------ pointer
+    private drawDown(x: number, y: number) {
+        const s = useMeshEditStore.getState();
+        const mesh = this.mesh!;
+        if (s.draft.length >= 3) {
+            const first = mesh.rigidPoint(s.draft[0]);
+            if (Math.hypot(first.x - x, first.y - y) <= 10 * Rect.ui) {
+                s.finishOutline();
+                return;
+            }
+        }
+        const u = mesh.unitFromWorld(x, y);
+        s.set({ draft: [...s.draft, snapUnit(u.x, u.y)], notice: null }); // kept inside the picture
+    }
+
+    private brush(x: number, y: number, less: boolean) {
+        const s = useMeshEditStore.getState();
+        if (!this.mesh || !s.brushBone?.alive) return;
+        this.mesh.paint(
+            s.brushBone,
+            x,
+            y,
+            s.brushSize * Rect.ui,
+            less ? -s.brushStrength : s.brushStrength,
+        );
+    }
 
     private onDown(p: Input.Pointer) {
         const mesh = this.mesh;
-        if (!mesh || ((p.event as MouseEvent).button ?? 0) !== 0) return;
-        this.pointer = { x: p.worldX, y: p.worldY };
-        const ev = p.event as MouseEvent;
+        if (!mesh) return;
+        const button = (p.event as MouseEvent).button ?? 0;
+        if (button === 2) {
+            const s = useMeshEditStore.getState();
+            const cycle = ["modify", "create", "delete"] as const;
+            const at = cycle.indexOf(s.tool as (typeof cycle)[number]);
+            if (at >= 0) s.setTool(cycle[(at + 1) % cycle.length]);
+            return;
+        }
+        if (button !== 0) return;
+        const { worldX: x, worldY: y } = p;
+        this.pointer = { x, y };
+        const s = useMeshEditStore.getState();
+        const near = 10 * Rect.ui;
 
-        const { tool } = useMeshEditStore.getState();
-        if (tool === "outline") return this.outlineDown(p.worldX, p.worldY);
-        if (tool === "bones") return this.bonesDown(p.worldX, p.worldY);
+        if (s.tool === "new") return this.drawDown(x, y);
+        if (s.tool === "bind") {
+            const b = this.boneAt(x, y);
+            if (b) s.toggleBone(b);
+            return;
+        }
+        if (s.tool === "paint") {
+            this.painting = true;
+            this.brush(x, y, (p.event as MouseEvent).shiftKey);
+            return;
+        }
 
-        const hit = mesh.vertexAt(p.worldX, p.worldY, 10 * Rect.ui);
-        if (hit >= 0) {
-            if (ev.shiftKey) {
+        const hit = mesh.vertexAt(x, y, near);
+
+        // double click on a vertex deletes it
+        if (s.tool === "modify" || s.tool === "create") {
+            const now = Date.now();
+            const twice =
+                hit >= 0 &&
+                hit === this.lastClick.vertex &&
+                now - this.lastClick.time < 300;
+            this.lastClick = { time: now, vertex: twice ? -1 : hit };
+            if (twice) {
                 mesh.removeVertex(hit);
-            } else if (ev.ctrlKey || ev.metaKey) {
-                // start drawing a forced edge from this vertex
-                this.linking = hit;
-            } else {
-                this.dragging = hit;
-                this.moved = false;
+                return;
             }
-            return;
         }
 
-        // Shift + click near an edge deletes it
-        if (ev.shiftKey) {
-            const ei = mesh.edgeAt(p.worldX, p.worldY, 8 * Rect.ui);
-            if (ei >= 0) {
-                const [a, b] = mesh.edges[ei];
-                mesh.removeEdge(a, b);
-            }
-            return;
-        }
-
-        // empty spot: new vertex, and you can keep dragging it
-        const added = mesh.addVertexAt(p.worldX, p.worldY);
-        if (added >= 0) {
-            this.dragging = added;
+        if (s.tool === "modify") {
+            if (hit < 0) return;
+            this.dragging = hit;
             this.moved = false;
+            const v = mesh.vertices[hit];
+            this.from = mesh.rigidPoint(v);
+        } else if (s.tool === "create") {
+            // nothing happens until you let go: it is either a click or a drag
+            this.straight = false;
+            this.stroke = { x, y, snap: !(p.event as MouseEvent).shiftKey };
+        } else {
+            if (hit >= 0) mesh.removeVertex(hit);
+            else {
+                const ei = mesh.edgeAt(x, y, 8 * Rect.ui);
+                if (ei >= 0) mesh.removeEdge(...mesh.edges[ei]);
+            }
         }
     }
 
@@ -220,26 +300,22 @@ export class MeshEditor {
         const mesh = this.mesh;
         if (!mesh) return;
         this.pointer = { x: p.worldX, y: p.worldY };
-        const held = ((p.event as MouseEvent).buttons & 1) !== 0;
-        if (!held) {
+        const ev = p.event as MouseEvent;
+        if ((ev.buttons & 1) === 0) {
             this.onUp();
             return;
         }
-        const s = useMeshEditStore.getState();
-        if (s.tool === "outline") {
-            if (this.dragging >= 0) {
-                const u = mesh.unitFromWorld(p.worldX, p.worldY);
-                const next = [...s.draft];
-                next[this.dragging] = snapUnit(u.x, u.y);
-                s.setDraft(next, s.closed);
-            }
-            return;
-        }
-        if (this.linking >= 0) {
-            // only update the ghost line (drawn in draw())
-            return;
-        }
-        if (this.dragging >= 0) {
+        if (this.stroke) this.straight = ev.shiftKey;
+        else if (this.painting) this.brush(p.worldX, p.worldY, ev.shiftKey);
+        else if (this.dragging >= 0) {
+            // a tiny wobble during a click is not a drag
+            if (
+                !this.moved &&
+                this.from &&
+                Math.hypot(p.worldX - this.from.x, p.worldY - this.from.y) <
+                    3 * Rect.ui
+            )
+                return;
             mesh.moveVertex(this.dragging, p.worldX, p.worldY);
             this.moved = true;
         }
@@ -247,28 +323,47 @@ export class MeshEditor {
 
     private onUp() {
         const mesh = this.mesh;
-        if (this.linking >= 0 && mesh && this.pointer) {
-            const target = mesh.vertexAt(
-                this.pointer.x,
-                this.pointer.y,
-                12 * Rect.ui,
-            );
-            if (target >= 0 && target !== this.linking) {
-                mesh.addEdge(this.linking, target);
+        // a press that turned into a drag is not the first half of a double click
+        const dragged =
+            this.moved ||
+            (!!this.stroke &&
+                !!this.pointer &&
+                Math.hypot(
+                    this.pointer.x - this.stroke.x,
+                    this.pointer.y - this.stroke.y,
+                ) >=
+                    5 * Rect.ui);
+        if (dragged) this.lastClick = { time: 0, vertex: -1 };
+        if (this.stroke && mesh && this.pointer) {
+            this.finishStroke();
+        } else if (mesh && this.dragging >= 0 && this.moved) {
+            // an outline that crosses itself can't be filled: put the point back
+            if (mesh.outlineCrosses() && this.from) {
+                mesh.moveVertex(this.dragging, this.from.x, this.from.y);
+                useMeshEditStore
+                    .getState()
+                    .set({ notice: "The outline can't cross itself." });
             }
-        } else if (
-            useMeshEditStore.getState().tool === "vertices" &&
-            this.dragging >= 0 &&
-            this.moved
-        ) {
-            mesh?.retriangulate();
+            mesh.retriangulate();
         }
         this.dragging = -1;
-        this.linking = -1;
+        this.stroke = null;
         this.moved = false;
+        this.painting = false;
     }
 
     // ------------------------------------------------------------------ overlay
+
+    /** the mesh's bones, each in its own colour */
+    private drawBones(mesh: Mesh) {
+        const g = this.gfx;
+        mesh.boundBones().forEach((b, i) => {
+            g.lineStyle(5 * Rect.ui, boneColor(i), 0.9);
+            g.lineBetween(b.pivot.x, b.pivot.y, b.poll.x, b.poll.y);
+            g.fillStyle(boneColor(i), 1);
+            g.fillCircle(b.pivot.x, b.pivot.y, 5 * Rect.ui);
+        });
+    }
 
     private draw() {
         const mesh = this.mesh;
@@ -277,93 +372,108 @@ export class MeshEditor {
         if (!mesh) return;
         const ui = Rect.ui;
         const s = useMeshEditStore.getState();
-        if (s.tool !== "vertices") {
-            const line = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-                g.lineBetween(a.x, a.y, b.x, b.y);
-            // picked bones (green)
-            g.lineStyle(5 * ui, 0x66bb6a, 0.9);
-            for (const b of s.bones) if (b.alive) line(b.pivot, b.poll);
+        const pts = mesh.vertices.map((v) => mesh.rigidPoint(v));
+        const line = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+            g.lineBetween(a.x, a.y, b.x, b.y);
 
+        this.drawBones(mesh);
+
+        if (s.tool === "new") {
             const draft = s.draft.map((v) => mesh.rigidPoint(v));
-            g.lineStyle(2 * ui, 0xff9800, 1);
-            draft.forEach((p, i) => {
-                if (i > 0) line(draft[i - 1], p);
-            });
-            if (s.closed) line(draft[draft.length - 1], draft[0]);
-            else if (s.tool === "outline" && draft.length && this.pointer) {
-                g.lineStyle(1 * ui, 0xff9800, 0.5);
+            g.lineStyle(2 * ui, 0x4fc3f7, 1);
+            draft.forEach((p, i) => i > 0 && line(draft[i - 1], p));
+            if (draft.length && this.pointer) {
+                g.lineStyle(1 * ui, 0x4fc3f7, 0.5);
                 line(draft[draft.length - 1], this.pointer);
             }
             draft.forEach((p, i) => {
                 g.fillStyle(i === 0 ? 0xffb300 : 0x4fc3f7, 1);
-                g.fillCircle(p.x, p.y, (i === 0 && !s.closed ? 6 : 4.5) * ui);
+                g.fillCircle(p.x, p.y, (i === 0 ? 6 : 4.5) * ui);
             });
             return;
         }
-        const pts = mesh.vertices.map((v) => mesh.rigidPoint(v));
 
-        // triangles (faint white)
-        g.lineStyle(1 * ui, 0xffffff, 0.35);
-        for (let t = 0; t < mesh.indices.length; t += 3) {
-            const a = pts[mesh.indices[t]];
-            const b = pts[mesh.indices[t + 1]];
-            const c = pts[mesh.indices[t + 2]];
-            g.beginPath();
-            g.moveTo(a.x, a.y);
-            g.lineTo(b.x, b.y);
-            g.lineTo(c.x, c.y);
-            g.closePath();
-            g.strokePath();
+        if (s.showTriangles) {
+            g.lineStyle(1 * ui, 0xffffff, 0.35);
+            for (let t = 0; t < mesh.indices.length; t += 3) {
+                const [a, b, c] = [0, 1, 2].map((k) => pts[mesh.indices[t + k]]);
+                line(a, b);
+                line(b, c);
+                line(c, a);
+            }
         }
-
-        // forced edges (Spine-style orange)
+        // outline
+        g.lineStyle(2 * ui, 0x4fc3f7, 1);
+        mesh.outline.forEach((i, k) =>
+            line(pts[i], pts[mesh.outline[(k + 1) % mesh.outline.length]]),
+        );
+        // forced edges
         g.lineStyle(2 * ui, 0xff9800, 1);
-        for (const [a, b] of mesh.edges) {
-            const A = pts[a];
-            const B = pts[b];
-            if (!A || !B) continue;
-            g.beginPath();
-            g.moveTo(A.x, A.y);
-            g.lineTo(B.x, B.y);
-            g.strokePath();
+        for (const [a, b] of mesh.edges) if (pts[a] && pts[b]) line(pts[a], pts[b]);
+
+        // create tool: the line being dragged and where its ends will land
+        if (s.tool === "create" && this.pointer) {
+            const from = this.stroke;
+            const end = from ? this.strokeEnd() : this.pointer;
+            const b = mesh.spotAt(end.x, end.y, ui);
+            const a = from ? mesh.spotAt(from.x, from.y, ui, from.snap) : null;
+            if (a && from) {
+                const to = b ?? end;
+                const ok = !!b && mesh.canConnect(a, b);
+                g.lineStyle(2 * ui, ok ? 0xff9800 : 0xff5252, 0.9);
+                line(a, to);
+                g.fillStyle(0xff9800, 1);
+                g.fillCircle(a.x, a.y, 5 * ui);
+            }
+            if (b) {
+                g.lineStyle(1.5 * ui, 0xff9800, 1);
+                g.strokeCircle(b.x, b.y, 7 * ui);
+            }
         }
 
-        // ghost edge while Ctrl+dragging
-        if (this.linking >= 0 && this.pointer && pts[this.linking]) {
-            const A = pts[this.linking];
-            g.lineStyle(2 * ui, 0xff9800, 0.6);
-            g.beginPath();
-            g.moveTo(A.x, A.y);
-            g.lineTo(this.pointer.x, this.pointer.y);
-            g.strokePath();
-        }
+        const hover =
+            this.pointer && s.tool !== "bind" && s.tool !== "paint"
+                ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
+                : -1;
+        const bones = mesh.boundBones();
+        const weighted = s.tool === "bind" || s.tool === "paint";
+        const onHull = new Set(mesh.outline);
 
-        // vertices
-        const hover = this.pointer
-            ? mesh.vertexAt(this.pointer.x, this.pointer.y, 10 * ui)
-            : -1;
         pts.forEach((p, i) => {
-            const color =
-                i === this.linking
-                    ? 0xff9800
-                    : mesh.isCornerVertex(i)
-                      ? 0xffb300
-                      : i === hover
-                        ? 0xffffff
-                        : 0x4fc3f7;
-            g.fillStyle(color, 1);
-            g.fillCircle(
-                p.x,
-                p.y,
-                (i === hover || i === this.linking ? 6 : 4.5) * ui,
-            );
+            const r = (weighted ? 7 : i === hover ? 6 : 4.5) * ui;
+            const weights = mesh.vertices[i].weights;
+            if (weighted && weights.length) {
+                // a pie: how much each bone pulls on this vertex
+                let from = -Math.PI / 2;
+                for (const w of weights) {
+                    const k = bones.findIndex((b) => b.id === w.boneId);
+                    const to = from + w.weight * Math.PI * 2;
+                    g.fillStyle(k < 0 ? 0x777777 : boneColor(k), 1);
+                    g.slice(p.x, p.y, r, from, to, false);
+                    g.fillPath();
+                    from = to;
+                }
+            } else {
+                g.fillStyle(
+                    i === hover
+                        ? s.tool === "delete"
+                            ? 0xff5252
+                            : 0xffffff
+                        : onHull.has(i)
+                          ? 0x4fc3f7
+                          : 0xb0bec5,
+                    1,
+                );
+                g.fillCircle(p.x, p.y, r);
+            }
             g.lineStyle(1 * ui, 0x000000, 0.8);
-            g.strokeCircle(
-                p.x,
-                p.y,
-                (i === hover || i === this.linking ? 6 : 4.5) * ui,
-            );
+            g.strokeCircle(p.x, p.y, r);
         });
+
+        if (s.tool === "paint" && this.pointer) {
+            const k = bones.indexOf(s.brushBone!);
+            g.lineStyle(1.5 * ui, k < 0 ? 0xffffff : boneColor(k), 1);
+            g.strokeCircle(this.pointer.x, this.pointer.y, s.brushSize * ui);
+        }
     }
 }
-

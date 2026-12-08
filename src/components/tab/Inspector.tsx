@@ -7,7 +7,14 @@ import { deleteObject } from "../../game/game-components/objects/delete";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { IKConstraint } from "../../game/game-components/ik";
 import { EventBus } from "../../game/EventBus";
-import { useMeshEditStore } from "../../store/mesh-edit-store";
+import {
+    useMeshEditStore,
+    type MeshTool,
+} from "../../store/mesh-edit-store";
+import {
+    boneColor,
+    cssColor,
+} from "../../game/game-components/objects/objetcs/mesh-tools";
 import { useBendyStore, MAX_SEGMENTS } from "../../store/bendy-store";
 import { canResegment, resegmentChain } from "../../game/game-components/bendy";
 
@@ -81,116 +88,260 @@ function BendyPanel() {
 /* Mesh editing (vertices)                                             */
 /* ------------------------------------------------------------------ */
 
+const MESH_BUTTON =
+    "text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40";
+const MESH_BUTTON_ON = "text-xs rounded bg-[#ffd54f] text-black px-2 py-1";
+
+const TOOL_HELP: Record<MeshTool, string> = {
+    modify: "Drag a vertex to move it. Double click deletes it. Right click switches tool.",
+    create: "Click to add a vertex. Drag to draw an edge, from and to any vertex, the outline or an empty spot. Shift: no snapping on press, straight line while dragging. Double click deletes a vertex.",
+    delete: "Click a vertex or an orange edge to remove it.",
+    new: "Click around the picture. Click the first point or press Enter: the mesh is generated. Backspace removes the last point.",
+    bind: "Click a bone on the canvas to bind or unbind it. Pies show how much each bone pulls a vertex.",
+    paint: "Pick a bone below, then drag over vertices to give it more weight. Hold Shift for less.",
+};
+
+/** the bones of a mesh with their colours; click one to paint it */
+function BoneList({ mesh }: { mesh: Mesh }) {
+    const brushBone = useMeshEditStore((s) => s.brushBone);
+    const editing = useMeshEditStore((s) => s.target) === mesh;
+    const bones = mesh.boundBones();
+    if (!bones.length)
+        return (
+            <div className="col-span-2 text-[11px] text-[#878080]">
+                No bones bound.
+            </div>
+        );
+    return (
+        <div className="col-span-2 flex flex-col gap-1">
+            {bones.map((b, i) => (
+                <div
+                    key={b.id}
+                    onClick={() =>
+                        editing
+                            ? useMeshEditStore.getState().set({ brushBone: b })
+                            : b.select()
+                    }
+                    className={[
+                        "flex items-center gap-2 rounded px-2 py-1 text-xs text-white cursor-pointer",
+                        editing && brushBone === b
+                            ? "bg-[#4c4747] border border-[#ffd54f]"
+                            : "bg-[#3a3737] border border-transparent",
+                    ].join(" ")}
+                >
+                    <span
+                        className="inline-block w-3 h-3 rounded-full"
+                        style={{ background: cssColor(boneColor(i)) }}
+                    />
+                    <span className="flex-1 truncate">{b.name}</span>
+                    {editing && (
+                        <button
+                            title="Unbind"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                useMeshEditStore.getState().toggleBone(b);
+                            }}
+                            className="opacity-60 hover:opacity-100"
+                        >
+                            ✕
+                        </button>
+                    )}
+                </div>
+            ))}
+        </div>
+    );
+}
+
 function MeshEditPanel() {
-    const target = useMeshEditStore((s) => s.target);
-    const tool = useMeshEditStore((s) => s.tool);
-    const draft = useMeshEditStore((s) => s.draft);
-    const closed = useMeshEditStore((s) => s.closed);
-    const bones = useMeshEditStore((s) => s.bones);
-    const perBone = useMeshEditStore((s) => s.perBone);
-    const notice = useMeshEditStore((s) => s.notice);
-    const { end, setTool, setDraft, setPerBone, generate } =
-        useMeshEditStore.getState();
+    const {
+        target,
+        tool,
+        draft,
+        detail,
+        perBone,
+        showTriangles,
+        brushSize,
+        brushStrength,
+        notice,
+        end,
+        setTool,
+        set,
+        finishOutline,
+        generate,
+        trace,
+        reset,
+        cut,
+    } = useMeshEditStore();
     useObjectsStore((s) => s.version); // vertices change -> refresh
     if (!target) return null;
 
-    const button =
-        "text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1";
-    const tab = (id: typeof tool, label: string) => (
+    const tab = (id: MeshTool, label: string) => (
         <button
-            className={
-                tool === id
-                    ? "text-xs rounded bg-[#ffd54f] text-black px-2 py-1"
-                    : button
-            }
+            className={tool === id ? MESH_BUTTON_ON : MESH_BUTTON}
             onClick={() => setTool(id)}
         >
             {label}
         </button>
     );
+    const bones = target.boundBones().length;
+    const weightTools = tool === "bind" || tool === "paint";
 
     return (
-        <div className="flex flex-col gap-2 rounded border border-[#878080] p-2">
+        <div className="flex flex-col gap-2 rounded border border-[#878080] p-2 max-h-[60vh] overflow-y-auto">
             <div className="flex items-center justify-between">
                 <div className="text-xs text-white truncate">
                     Editing mesh: {target.name}
                 </div>
-                <button className={button} onClick={end} title="Esc">
+                <button className={MESH_BUTTON} onClick={end} title="Esc">
                     Done
                 </button>
             </div>
-            <div className="flex gap-1">
-                {tab("outline", "1. Outline")}
-                {tab("bones", "2. Bones")}
-                {tab("vertices", "Vertices")}
+
+            <div className="text-[11px] text-[#878080]">Mesh</div>
+            <div className="flex flex-wrap gap-1">
+                {tab("modify", "Modify")}
+                {tab("create", "Create")}
+                {tab("delete", "Delete")}
+                {tab("new", "New outline")}
+            </div>
+            <div className="flex flex-wrap gap-1">
+                <button
+                    className={MESH_BUTTON}
+                    onClick={trace}
+                    title="Draw the outline for me, around the visible part of the picture"
+                >
+                    Trace
+                </button>
+                <button
+                    className={MESH_BUTTON}
+                    onClick={generate}
+                    title="Keep the outline and fill it again"
+                >
+                    Generate
+                </button>
+                <button
+                    className={MESH_BUTTON}
+                    onClick={reset}
+                    title="Back to four corners"
+                >
+                    Reset
+                </button>
             </div>
 
-            {tool !== "vertices" && (
+            <div className="text-[11px] text-[#878080]">Bones and weights</div>
+            <div className="flex flex-wrap gap-1">
+                {tab("bind", "Bind bones")}
+                {tab("paint", "Paint")}
+                <button
+                    className={MESH_BUTTON}
+                    disabled={!bones}
+                    onClick={() => target.autoWeights()}
+                    title="Work the weights out from where the bones are"
+                >
+                    Auto
+                </button>
+                <button
+                    className={MESH_BUTTON}
+                    disabled={!bones}
+                    onClick={() => target.smoothAllWeights()}
+                >
+                    Smooth
+                </button>
+            </div>
+
+            <div className="text-[11px] text-white">{TOOL_HELP[tool]}</div>
+
+            {tool === "new" && (
+                <button
+                    className={MESH_BUTTON}
+                    disabled={draft.length < 3}
+                    onClick={finishOutline}
+                >
+                    Close outline ({draft.length} points)
+                </button>
+            )}
+
+            {!weightTools && (
+                <NumberField
+                    label="Detail (0-10)"
+                    value={detail}
+                    onCommit={(v) =>
+                        set({
+                            detail: Math.max(0, Math.min(10, Math.round(v))),
+                        })
+                    }
+                />
+            )}
+
+            {weightTools && (
                 <>
-                    <div className="text-xs text-[#b5b0b0]">
-                        Outline: {draft.length} point(s)
-                        {closed ? ", closed" : ""} · Bones picked: {bones.length}
-                    </div>
+                    <BoneList mesh={target} />
+                    {tool === "paint" && (
+                        <div className="grid grid-cols-2 gap-2">
+                            <NumberField
+                                label="Brush size"
+                                value={brushSize}
+                                onCommit={(v) =>
+                                    set({ brushSize: Math.max(5, v) })
+                                }
+                            />
+                            <NumberField
+                                label="Strength %"
+                                value={brushStrength * 100}
+                                onCommit={(v) =>
+                                    set({
+                                        brushStrength:
+                                            Math.max(1, Math.min(100, v)) / 100,
+                                    })
+                                }
+                            />
+                        </div>
+                    )}
+                    <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+                        <input
+                            type="checkbox"
+                            checked={target.smooth}
+                            disabled={bones < 2}
+                            onChange={(e) => target.setSmooth(e.target.checked)}
+                        />
+                        Smooth bend (ignores painted weights)
+                    </label>
                     <NumberField
                         label="Segments per bone"
                         value={perBone}
-                        onCommit={setPerBone}
+                        onCommit={(v) =>
+                            set({
+                                perBone: Math.max(
+                                    1,
+                                    Math.min(12, Math.round(v)),
+                                ),
+                            })
+                        }
                     />
-                    <div className="flex gap-2 justify-end">
-                        <button className={button} onClick={() => setDraft([])}>
-                            Clear outline
-                        </button>
-                        <button
-                            className="text-xs rounded bg-[#ffd54f] text-black px-2 py-1 disabled:opacity-40"
-                            disabled={!closed || bones.length === 0}
-                            onClick={generate}
-                        >
-                            Generate segments
-                        </button>
-                    </div>
-                    {notice && (
-                        <div className="text-[11px] text-white">{notice}</div>
-                    )}
-                    <div className="text-[11px] text-[#878080]">
-                        {tool === "outline"
-                            ? "Click around the picture. Click the first point or press Enter to close. Drag a point to move it, Backspace removes the last one."
-                            : "Click the bones this mesh should follow (green = picked). Click again to unpick."}
-                    </div>
+                    <button
+                        className={MESH_BUTTON}
+                        disabled={!bones}
+                        onClick={cut}
+                        title="Re-cut the inside of the outline into slices across the bones (replaces the inner vertices)"
+                    >
+                        Cut segments along bones
+                    </button>
                 </>
             )}
 
-            {tool === "vertices" && (
-                <>
-                    {target.outline.length === 0 && (
-                        <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
-                            <input
-                                type="checkbox"
-                                checked={target.trim}
-                                onChange={(e) => target.setTrim(e.target.checked)}
-                            />
-                            Trim transparent areas
-                        </label>
-                    )}
-                    <div className="flex gap-2 justify-end">
-                        <button
-                            className={button}
-                            onClick={() => {
-                                target.resetToCorners();
-                                setDraft([]);
-                            }}
-                            title="Remove every extra vertex and keep only the four corners (this unbinds the mesh)"
-                        >
-                            Reset to corners
-                        </button>
-                    </div>
-                    <div className="text-[11px] text-[#878080]">
-                        Click empty space to add a vertex, drag to move,
-                        Shift+click to delete. Ctrl+drag between vertices to
-                        force an edge (orange). Shift+click an edge to remove
-                        it.
-                    </div>
-                </>
-            )}
+            <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+                <input
+                    type="checkbox"
+                    checked={showTriangles}
+                    onChange={(e) => set({ showTriangles: e.target.checked })}
+                />
+                Show triangles
+            </label>
+            <div className="text-[11px] text-[#878080]">
+                {target.vertices.length} vertices ({target.outline.length} on the
+                outline), {target.indices.length / 3} triangles
+            </div>
+            {notice && <div className="text-[11px] text-white">{notice}</div>}
         </div>
     );
 }
@@ -334,6 +485,31 @@ function Layers() {
                                 : "▭"}
                     </span>
                     <span className="flex-1 truncate">{o.name}</span>
+                    {selected instanceof Mesh &&
+                        o instanceof Bone &&
+                        selected.boundBones().includes(o) && (
+                            <span
+                                title={`Bound to ${selected.name}`}
+                                className="inline-block w-3 h-3 rounded-full"
+                                style={{
+                                    background: cssColor(
+                                        boneColor(
+                                            selected.boundBones().indexOf(o),
+                                        ),
+                                    ),
+                                }}
+                            />
+                        )}
+                    {selected instanceof Bone &&
+                        o instanceof Mesh &&
+                        o.boundBones().includes(selected) && (
+                            <span
+                                title={`Follows ${selected.name}`}
+                                className="text-[10px] text-[#ffd54f]"
+                            >
+                                ● bound
+                            </span>
+                        )}
                     <button
                         title={o.visible ? "Hide" : "Show"}
                         draggable={false}
@@ -722,43 +898,28 @@ function Properties() {
                                 : "nothing (rigid)"
                         }
                     />
-                    <label className="col-span-2 flex items-center gap-2 text-xs text-[#b5b0b0]">
-                        <input
-                            type="checkbox"
-                            checked={mesh.trim}
-                            disabled={posing}
-                            onChange={(e) => mesh.setTrim(e.target.checked)}
-                        />
-                        Trim transparent areas
-                    </label>
+                    {mesh.outline.length === 0 && (
+                        <label className="col-span-2 flex items-center gap-2 text-xs text-[#b5b0b0]">
+                            <input
+                                type="checkbox"
+                                checked={mesh.trim}
+                                disabled={posing}
+                                onChange={(e) => mesh.setTrim(e.target.checked)}
+                            />
+                            Trim transparent areas
+                        </label>
+                    )}
                     <button
                         disabled={posing}
                         className="col-span-2 text-xs rounded bg-[#ffd54f] text-black px-2 py-1 disabled:opacity-40"
-                        onClick={() =>
-                            useMeshEditStore.getState().begin(mesh, "outline")
-                        }
+                        onClick={() => useMeshEditStore.getState().begin(mesh)}
                     >
-                        Draw outline + generate segments
+                        Edit mesh
                     </button>
-                    <div className="col-span-2 flex gap-2 justify-end">
-                        <button
-                            disabled={posing}
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() =>
-                                useMeshEditStore.getState().begin(mesh)
-                            }
-                        >
-                            Edit vertices
-                        </button>
-                        <button
-                            disabled={posing}
-                            className="text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
-                            onClick={() => mesh.resetToCorners()}
-                            title="Remove every extra vertex and keep only the four corners"
-                        >
-                            Reset to corners
-                        </button>
+                    <div className="col-span-2 text-[11px] text-[#878080]">
+                        Bones of this mesh (coloured on the canvas)
                     </div>
+                    <BoneList mesh={mesh} />
                     <BindToChain mesh={mesh} posing={posing} />
                     <label className="col-span-2 flex items-center gap-2 text-xs text-[#b5b0b0]">
                         <input
@@ -789,10 +950,9 @@ function Properties() {
                                 />
                             </div>
                             <div>
-                                New meshes start with only the four corners. Use{" "}
-                                <b>Edit vertices</b> and click to place points
-                                where you need them (like Spine). A uniform grid
-                                is optional and unbinds the mesh.
+                                Use <b>Edit mesh</b> to draw or trace an
+                                outline. A uniform grid replaces it and unbinds
+                                the mesh.
                             </div>
                         </div>
                     </details>

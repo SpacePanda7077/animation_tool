@@ -10,7 +10,7 @@ const cross = (a: P, b: P, c: P) =>
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 const dist = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
 
-const segmentsCross = (a: P, b: P, c: P, d: P) =>
+export const segmentsCross = (a: P, b: P, c: P, d: P) =>
     cross(a, b, c) * cross(a, b, d) < -1e-12 &&
     cross(c, d, a) * cross(c, d, b) < -1e-12;
 
@@ -262,5 +262,68 @@ export function triangulateOutline(
         }
         tris = next;
     }
-    return tris;
+    return relax(points, tris, outline, edges);
+}
+
+/** flip inner edges until the triangles are as well shaped as they can be (outline and forced edges stay) */
+function relax(
+    points: P[],
+    tris: number[],
+    outline: number[],
+    edges: [number, number][],
+): number[] {
+    const fixed = new Set(edges.map(([a, b]) => edgeKey(a, b)));
+    outline.forEach((a, i) =>
+        fixed.add(edgeKey(a, outline[(i + 1) % outline.length])),
+    );
+    const t: number[][] = [];
+    for (let i = 0; i < tris.length; i += 3)
+        t.push([tris[i], tris[i + 1], tris[i + 2]]);
+
+    const angle = (at: number, a: number, b: number) => {
+        const p = points[at];
+        const ux = points[a].x - p.x;
+        const uy = points[a].y - p.y;
+        const vx = points[b].x - p.x;
+        const vy = points[b].y - p.y;
+        return Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy));
+    };
+
+    for (let pass = 0; pass < 50; pass++) {
+        let flipped = false;
+        const owner = new Map<string, number>();
+        const touched = new Set<number>();
+        for (let i = 0; i < t.length; i++) {
+            for (let s = 0; s < 3; s++) {
+                const a = t[i][s];
+                const b = t[i][(s + 1) % 3];
+                const key = edgeKey(a, b);
+                const j = owner.get(key);
+                if (j === undefined) {
+                    owner.set(key, i);
+                    continue;
+                }
+                if (fixed.has(key) || touched.has(i) || touched.has(j)) continue;
+                const c = t[i][(s + 2) % 3];
+                const d = t[j].find((v) => v !== a && v !== b);
+                if (d === undefined) continue;
+                if (angle(c, a, b) + angle(d, a, b) <= Math.PI + 1e-6) continue;
+                // only a convex pair can be flipped
+                if (!segmentsCross(points[a], points[b], points[c], points[d]))
+                    continue;
+                const turn = Math.sign(cross(points[a], points[b], points[c]));
+                const make = (x: number, y: number, z: number) =>
+                    Math.sign(cross(points[x], points[y], points[z])) === turn
+                        ? [x, y, z]
+                        : [x, z, y];
+                t[i] = make(c, d, a);
+                t[j] = make(c, d, b);
+                touched.add(i).add(j);
+                flipped = true;
+                break;
+            }
+        }
+        if (!flipped) break;
+    }
+    return t.flat();
 }

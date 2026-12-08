@@ -16,17 +16,28 @@ import {
     isCorner,
     keepOpaqueTriangles,
     makeGrid,
+    distToSegment,
     mixWeights,
+    normalizeWeights,
     snapUnit,
     toBoneLocal,
     type Weight,
 } from "./mesh-math";
 import {
     pointInPolygon,
+    segmentsCross as crosses,
     selfIntersects,
     sliceOutline,
     triangulateOutline,
 } from "./mesh-segments";
+import {
+    distanceWeights,
+    fillPoints,
+    isLine,
+    paintWeight,
+    smoothWeights,
+    traceOutline,
+} from "./mesh-tools";
 
 /** one bone's pull on a vertex (the weights of a vertex add up to 1) */
 export type VertexWeight = Weight;
@@ -60,6 +71,10 @@ export type MeshState = RectState & {
     drawn?: { x: number; y: number }[];
     /** follow a smooth curve through the bones instead of folding at the joints */
     smooth?: boolean;
+    /** the bones bound to this mesh */
+    boneIds?: string[];
+    /** weights were painted by hand: don't work them out again by themselves */
+    manual?: boolean;
 };
 
 export type mesh_config = sprite_config & {
@@ -117,6 +132,11 @@ export class Mesh extends Rect {
     /** outline meshes: the points as you drew them (unit space) */
     drawn: { x: number; y: number }[] = [];
 
+    /** the bones bound to this mesh (their order gives them their colour) */
+    boneIds: string[] = [];
+    /** weights were painted by hand: don't work them out again by themselves */
+    manual = false;
+
     /** follow a smooth curve through the bones instead of folding at the joints (needs 2+ bones) */
     smooth = false;
     /** pose mode, smooth bend: the bones of the curve and where every vertex sits on it */
@@ -170,6 +190,8 @@ export class Mesh extends Rect {
         this.edges = [];
         this.outline = [];
         this.drawn = [];
+        this.boneIds = [];
+        this.manual = false;
         this.indices = this.trimmed(tris);
         this.bound = false;
         this.rebuildGeometry();
@@ -326,7 +348,11 @@ export class Mesh extends Rect {
         // an outline mesh covers exactly what you drew; the others cover the picture
         this.indices =
             this.outline.length >= 3
-                ? triangulateOutline(this.vertices, this.outline, this.edges)
+                ? triangulateOutline(
+                      this.vertices.map((v) => this.pixels(v)),
+                      this.outline,
+                      this.edges,
+                  )
                 : this.trimmed(constrainedDelaunay(this.vertices, this.edges));
         this.rebuildGeometry();
         this.syncMesh();
@@ -443,7 +469,10 @@ export class Mesh extends Rect {
      */
     moveVertex(i: number, wx: number, wy: number) {
         const v = this.vertices[i];
-        if (this.locked || !v || isCorner(v.x, v.y)) return;
+        // (an old grid mesh keeps its picture corners; on an outline mesh every point can move)
+        if (this.locked || !v || (!this.outline.length && isCorner(v.x, v.y)))
+            return;
+        this.drawn = [];
         const u = this.unitFromWorld(wx, wy);
         const p = snapUnit(u.x, u.y);
         v.x = p.x;
@@ -520,10 +549,15 @@ export class Mesh extends Rect {
 
     /** delete a vertex (the four corners stay, and so do at least four vertices) */
     removeVertex(i: number): boolean {
-        if (this.locked || this.isCornerVertex(i) || this.vertices.length <= 4)
+        if (this.locked) return false;
+        if (
+            !this.outline.length &&
+            (this.isCornerVertex(i) || this.vertices.length <= 4)
+        )
             return false;
         if (!this.vertices[i]) return false;
         if (this.outline.includes(i) && this.outline.length <= 3) return false;
+        if (this.outline.includes(i)) this.drawn = [];
         this.vertices.splice(i, 1);
         this.outline = this.outline
             .filter((k) => k !== i)
@@ -561,6 +595,7 @@ export class Mesh extends Rect {
         if (live.length === 0) return;
 
         this.refineAlong(live);
+        this.manual = false;
         this.weightTo(live);
         this.syncMesh();
         this.onChange?.(this);
@@ -568,6 +603,7 @@ export class Mesh extends Rect {
 
     /** weight every vertex to these bones (root first) */
     private weightTo(live: Bone[]) {
+        this.boneIds = live.map((b) => b.id);
         const segs = live.map((b) => ({
             id: b.id,
             ax: b.pivot.x,
@@ -575,10 +611,10 @@ export class Mesh extends Rect {
             bx: b.poll.x,
             by: b.poll.y,
         }));
-        const w = chainWeights(
-            this.vertices.map((v) => this.rigidPoint(v)),
-            segs,
-        );
+        const points = this.vertices.map((v) => this.rigidPoint(v));
+        const w = isLine(segs)
+            ? chainWeights(points, segs)
+            : distanceWeights(points, segs);
         this.vertices.forEach((v, i) => (v.weights = w[i]));
     }
 
@@ -627,6 +663,7 @@ export class Mesh extends Rect {
         this.outline = cut.outline;
         this.edges = cut.cuts;
         this.drawn = drawn.map((p) => ({ x: p.x, y: p.y }));
+        this.manual = false;
         this.weightTo(chain);
         this.smooth = chain.length >= 2;
         this.bound = false;
@@ -634,25 +671,382 @@ export class Mesh extends Rect {
         return null;
     }
 
-    /** vertices were added / moved: work the weights out again for the chain this mesh is already bound to */
+    /** vertices were added / moved: work the weights out again, unless they were painted by hand */
     private reweight() {
-        if (this.outline.length) {
-            // keep exactly the bones that were picked
-            const ids = new Set(
-                this.vertices.flatMap((v) => v.weights.map((w) => w.boneId)),
-            );
-            const used = [...Bone.all].filter((b) => b.alive && ids.has(b.id));
-            const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
-            if (used.length) this.weightTo(used.sort((a, b) => depth(a) - depth(b)));
-            this.syncMesh();
+        if (this.manual || !this.hasWeights) return;
+        const bones = this.boundBones();
+        if (bones.length) this.weightTo(bones);
+        this.syncMesh();
+    }
+
+    // ------------------------------------------------------------------
+    // Spine-style editing: outline, fill, bones, weights
+    // ------------------------------------------------------------------
+
+    /** unit space -> pixels of the rectangle (same proportions in x and y) */
+    private pixels(v: { x: number; y: number }) {
+        return {
+            x: v.x * (this.rect.displayWidth || 1),
+            y: v.y * (this.rect.displayHeight || 1),
+        };
+    }
+
+    private fresh(p: { x: number; y: number }): MeshVertex {
+        return { x: p.x, y: p.y, u: p.x + 0.5, v: p.y + 0.5, weights: [] };
+    }
+
+    /** the outline's points in order (unit space) */
+    hullPoints() {
+        return this.outline.map((i) => ({
+            x: this.vertices[i].x,
+            y: this.vertices[i].y,
+        }));
+    }
+
+    /**
+     * Older grid meshes have no outline. Take the border of their triangles as one (or the four corners
+     * if the border isn't a single loop), so every tool works on them too.
+     */
+    ensureHull() {
+        if (this.locked || this.outline.length >= 3) return;
+        const count = new Map<string, [number, number, number]>();
+        for (let t = 0; t < this.indices.length; t += 3)
+            for (let i = 0; i < 3; i++) {
+                const a = this.indices[t + i];
+                const b = this.indices[t + ((i + 1) % 3)];
+                const e = count.get(edgeKey(a, b));
+                if (e) e[2]++;
+                else count.set(edgeKey(a, b), [a, b, 1]);
+            }
+        const border = [...count.values()].filter((e) => e[2] === 1);
+        const next = new Map(border.map(([a, b]) => [a, b]));
+        const loop: number[] = [];
+        let at: number | undefined = border[0]?.[0];
+        while (at !== undefined && !loop.includes(at)) {
+            loop.push(at);
+            at = next.get(at);
+        }
+        if (loop.length < 3 || loop.length !== border.length) {
+            this.reset();
             return;
         }
-        const id = this.vertices.find((v) => v.weights.length > 0)?.weights[0]
-            .boneId;
-        if (!id) return;
-        let bone: Bone | undefined;
-        for (const b of Bone.all) if (b.alive && b.id === id) bone = b;
-        if (bone) this.bindToChain(Bone.chainOf(bone));
+        this.outline = loop;
+        this.retriangulate();
+    }
+
+    /** a new outline (unit space): the mesh is generated inside it. Returns what is wrong, or null. */
+    setOutline(
+        points: { x: number; y: number }[],
+        detail: number,
+    ): string | null {
+        if (this.locked) return "Switch to setup mode first.";
+        if (points.length < 3) return "Draw at least 3 outline points.";
+        if (selfIntersects(points)) return "The outline crosses itself.";
+        this.vertices = points.map((p) => this.fresh(p));
+        this.outline = points.map((_, i) => i);
+        this.drawn = points.map((p) => ({ ...p }));
+        this.generate(detail);
+        return null;
+    }
+
+    /** keep the outline, replace everything inside it with an even fill */
+    generate(detail: number) {
+        if (this.locked) return;
+        this.ensureHull();
+        const hull = this.hullPoints();
+        const w = this.rect.displayWidth || 1;
+        const h = this.rect.displayHeight || 1;
+        const inner = fillPoints(
+            hull.map((p) => this.pixels(p)),
+            detail,
+        ).map((p) => ({ x: p.x / w, y: p.y / h }));
+        const bones = this.boundBones();
+        this.vertices = [...hull, ...inner].map((p) => this.fresh(p));
+        this.outline = hull.map((_, i) => i);
+        this.edges = [];
+        this.manual = false;
+        if (bones.length) this.weightTo(bones);
+        this.bound = false;
+        this.retriangulate();
+    }
+
+    /** find the outline of the visible part of the picture and generate inside it */
+    trace(detail: number): string | null {
+        if (this.locked) return "Switch to setup mode first.";
+        const opaque = this.alpha();
+        const img = this.texScene.textures
+            .get(this.textureKey)
+            .getSourceImage() as HTMLImageElement;
+        const scale = Math.min(1, 200 / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const found = traceOutline(w, h, (x, y) => {
+            // a few samples per cell, so thin parts are not lost
+            for (const ox of [0.2, 0.5, 0.8])
+                for (const oy of [0.2, 0.5, 0.8])
+                    if (opaque((x + ox) / w - 0.5, (y + oy) / h - 0.5))
+                        return true;
+            return false;
+        });
+        if (!found) return "The picture has nothing visible to trace.";
+        return this.setOutline(
+            found.map((p) => snapUnit(p.x / w - 0.5, p.y / h - 0.5)),
+            detail,
+        );
+    }
+
+    /** back to the plain four-corner shape (bones stay bound) */
+    reset() {
+        if (this.locked) return;
+        const bones = this.boundBones();
+        this.vertices = [
+            { x: -0.5, y: -0.5 },
+            { x: 0.5, y: -0.5 },
+            { x: 0.5, y: 0.5 },
+            { x: -0.5, y: 0.5 },
+        ].map((p) => this.fresh(p));
+        this.outline = [0, 1, 2, 3];
+        this.drawn = [];
+        this.edges = [];
+        this.manual = false;
+        if (bones.length) this.weightTo(bones);
+        this.bound = false;
+        this.retriangulate();
+    }
+
+    /** the outline side within `radius` of a world point (index of its first point in `outline`), or -1 */
+    hullEdgeAt(wx: number, wy: number, radius: number): number {
+        let best = -1;
+        let bestD = radius;
+        const pts = this.outline.map((i) => this.rigidPoint(this.vertices[i]));
+        pts.forEach((a, i) => {
+            const b = pts[(i + 1) % pts.length];
+            const d = distToSegment(wx, wy, a.x, a.y, b.x, b.y);
+            if (d <= bestD) {
+                bestD = d;
+                best = i;
+            }
+        });
+        return best;
+    }
+
+    /** put a new point into an outline side. Returns its vertex index, or -1. */
+    splitHullEdge(edge: number, wx: number, wy: number): number {
+        if (this.locked) return -1;
+        const ia = this.outline[edge];
+        const ib = this.outline[(edge + 1) % this.outline.length];
+        const a = this.vertices[ia];
+        const b = this.vertices[ib];
+        if (!a || !b) return -1;
+        // exactly on the side you clicked
+        const u = this.unitFromWorld(wx, wy);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const t = Math.max(
+            0.02,
+            Math.min(
+                0.98,
+                ((u.x - a.x) * dx + (u.y - a.y) * dy) / (dx * dx + dy * dy || 1),
+            ),
+        );
+        const p = this.fresh({ x: a.x + dx * t, y: a.y + dy * t });
+        p.weights = mixWeights([a.weights, b.weights], [1 - t, t]);
+        const id = this.vertices.push(p) - 1;
+        this.outline.splice(edge + 1, 0, id);
+        this.drawn = [];
+        this.retriangulate();
+        this.reweight();
+        return id;
+    }
+
+    // ---------- the Create tool: points and lines ----------
+
+    /**
+     * Where a point at (wx, wy) would go: onto a vertex, onto an outline side, or a free spot inside.
+     * null = outside the mesh. snap = false (Shift) only uses a vertex or side you are practically on.
+     */
+    spotAt(
+        wx: number,
+        wy: number,
+        ui: number,
+        snap = true,
+    ): { x: number; y: number; vertex: number; side: number } | null {
+        const vertex = this.vertexAt(wx, wy, (snap ? 10 : 2) * ui);
+        if (vertex >= 0)
+            return { ...this.rigidPoint(this.vertices[vertex]), vertex, side: -1 };
+        const side = this.hullEdgeAt(wx, wy, (snap ? 7 : 2) * ui);
+        if (side >= 0) {
+            const a = this.rigidPoint(this.vertices[this.outline[side]]);
+            const b = this.rigidPoint(
+                this.vertices[this.outline[(side + 1) % this.outline.length]],
+            );
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const t = Math.max(
+                0,
+                Math.min(
+                    1,
+                    ((wx - a.x) * dx + (wy - a.y) * dy) / (dx * dx + dy * dy || 1),
+                ),
+            );
+            return { x: a.x + dx * t, y: a.y + dy * t, vertex: -1, side };
+        }
+        const hull = this.outline.map((i) => this.rigidPoint(this.vertices[i]));
+        if (!pointInPolygon({ x: wx, y: wy }, hull)) return null;
+        return { x: wx, y: wy, vertex: -1, side: -1 };
+    }
+
+    /** can a forced edge run between these two world points? It may not leave the shape or cross a line. */
+    canConnect(
+        a: { x: number; y: number },
+        b: { x: number; y: number },
+    ): boolean {
+        const pts = this.vertices.map((v) => this.rigidPoint(v));
+        const hull = this.outline.map((i) => pts[i]);
+        // trim the ends a little: touching another line there is fine
+        const at = (t: number) => ({
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+        });
+        const p = at(0.001);
+        const q = at(0.999);
+        const mid = at(0.5);
+        const onOutline = hull.some(
+            (h, i) =>
+                distToSegment(
+                    mid.x,
+                    mid.y,
+                    h.x,
+                    h.y,
+                    hull[(i + 1) % hull.length].x,
+                    hull[(i + 1) % hull.length].y,
+                ) < 0.05,
+        );
+        if (onOutline || !pointInPolygon(mid, hull)) return false;
+        if (hull.some((h, i) => crosses(p, q, h, hull[(i + 1) % hull.length])))
+            return false;
+        return !this.edges.some(([u, v]) => crosses(p, q, pts[u], pts[v]));
+    }
+
+    /** make sure there is a vertex at this spot (see spotAt) and return its index, or -1 */
+    vertexFor(x: number, y: number, ui: number, snap = true): number {
+        const spot = this.spotAt(x, y, ui, snap);
+        if (!spot) return -1;
+        if (spot.vertex >= 0) return spot.vertex;
+        if (spot.side >= 0) return this.splitHullEdge(spot.side, spot.x, spot.y);
+        return this.addVertexAt(spot.x, spot.y);
+    }
+
+    /** would the outline cross itself right now? */
+    outlineCrosses() {
+        return this.outline.length >= 3 && selfIntersects(this.hullPoints());
+    }
+
+    /** the bones bound to this mesh, in binding order (older meshes: read from the weights) */
+    boundBones(): Bone[] {
+        const ids = new Set(this.boneIds);
+        for (const v of this.vertices)
+            for (const w of v.weights) ids.add(w.boneId);
+        const byId = new Map<string, Bone>();
+        for (const b of Bone.all) if (b.alive) byId.set(b.id, b);
+        const bones = [...ids]
+            .map((id) => byId.get(id))
+            .filter((b): b is Bone => !!b);
+        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
+        return bones.sort((a, b) => depth(a) - depth(b));
+    }
+
+    bindBone(bone: Bone) {
+        if (this.locked) return;
+        const bones = this.boundBones();
+        if (bones.includes(bone)) return;
+        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
+        const next = [...bones, bone].sort((a, b) => depth(a) - depth(b));
+        // painted weights are kept: the new bone starts empty, paint it (or press Auto)
+        if (this.manual) this.boneIds = next.map((b) => b.id);
+        else this.weightTo(next);
+        this.syncMesh();
+        this.onChange?.(this);
+    }
+
+    unbindBone(bone: Bone) {
+        if (this.locked) return;
+        const rest = this.boundBones().filter((b) => b !== bone);
+        this.boneIds = rest.map((b) => b.id);
+        for (const v of this.vertices)
+            v.weights = normalizeWeights(
+                v.weights.filter((w) => w.boneId !== bone.id),
+            );
+        if (!this.manual && rest.length) this.weightTo(rest);
+        else if (rest.length) {
+            // vertices that only followed the removed bone take the closest of the others
+            const loose = this.vertices.filter((v) => !v.weights.length);
+            const w = distanceWeights(
+                loose.map((v) => this.rigidPoint(v)),
+                rest.map((b) => ({
+                    id: b.id,
+                    ax: b.pivot.x,
+                    ay: b.pivot.y,
+                    bx: b.poll.x,
+                    by: b.poll.y,
+                })),
+            );
+            loose.forEach((v, i) => (v.weights = w[i]));
+        }
+        this.syncMesh();
+        this.onChange?.(this);
+    }
+
+    /** work the weights out from where the bones are */
+    autoWeights() {
+        const bones = this.boundBones();
+        if (this.locked || !bones.length) return;
+        this.manual = false;
+        this.weightTo(bones);
+        this.syncMesh();
+        this.onChange?.(this);
+    }
+
+    smoothAllWeights() {
+        if (this.locked || !this.hasWeights) return;
+        const next = smoothWeights(
+            this.vertices.map((v) => v.weights),
+            this.indices,
+        );
+        this.vertices.forEach((v, i) => (v.weights = next[i]));
+        this.manual = true;
+        this.smooth = false;
+        this.syncMesh();
+        this.onChange?.(this);
+    }
+
+    /** brush: add (amount > 0) or take away this bone around a world point, strongest in the middle */
+    paint(
+        bone: Bone,
+        wx: number,
+        wy: number,
+        radius: number,
+        amount: number,
+    ) {
+        if (this.locked) return;
+        let hit = false;
+        for (const v of this.vertices) {
+            const p = this.rigidPoint(v);
+            const d = Math.hypot(p.x - wx, p.y - wy);
+            if (d > radius) continue;
+            v.weights = paintWeight(
+                v.weights,
+                bone.id,
+                amount * (1 - (d / radius) * 0.5),
+            );
+            hit = true;
+        }
+        if (!hit) return;
+        this.manual = true;
+        this.smooth = false; // the smooth bend ignores weights, so painting turns it off
+        if (!this.boneIds.includes(bone.id)) this.boneIds.push(bone.id);
+        this.syncMesh();
+        this.onChange?.(this);
     }
 
     /** the number of bones this mesh is bound to (0 = rigid) */
@@ -740,12 +1134,15 @@ export class Mesh extends Rect {
     clearWeights() {
         if (this.locked) return;
         for (const v of this.vertices) v.weights = [];
+        this.boneIds = [];
+        this.manual = false;
         this.syncMesh();
         this.onChange?.(this);
     }
 
     /** point weights at other bones (used when a bone chain is duplicated); bones that are not in the map stay as they are */
     remapBones(map: Map<string, string>) {
+        this.boneIds = this.boneIds.map((id) => map.get(id) ?? id);
         for (const v of this.vertices)
             v.weights = v.weights.map((w) => ({
                 boneId: map.get(w.boneId) ?? w.boneId,
@@ -949,6 +1346,8 @@ export class Mesh extends Rect {
             outline: [...this.outline],
             drawn: this.drawn.map((p) => ({ ...p })),
             smooth: this.smooth,
+            boneIds: [...this.boneIds],
+            manual: this.manual,
         };
     }
 
@@ -964,6 +1363,8 @@ export class Mesh extends Rect {
             outline?: number[];
             drawn?: { x: number; y: number }[];
             smooth?: boolean;
+            boneIds?: string[];
+            manual?: boolean;
         },
     ) {
         super.restore(s); // this also gives the rectangle a fill again...
@@ -975,6 +1376,8 @@ export class Mesh extends Rect {
         }
         if (s.trim !== undefined) this.trim = s.trim;
         this.smooth = s.smooth ?? false;
+        this.boneIds = [...(s.boneIds ?? [])];
+        this.manual = s.manual ?? false;
         if (s.cols !== undefined) this.cols = clampGrid(s.cols);
         if (s.rows !== undefined) this.rows = clampGrid(s.rows);
         if (s.vertices && s.indices) {
