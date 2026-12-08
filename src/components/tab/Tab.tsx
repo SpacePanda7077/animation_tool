@@ -7,6 +7,8 @@ import {
     uiSaveProject,
     uiLoadProject,
 } from "../../game/game-components/project";
+import { useViewStore } from "../../store/view-store";
+import ExportDialog from "../timelines/ExportDialog";
 
 export default function Tab() {
     const mode = useObjectsStore((s) => s.mode);
@@ -18,6 +20,8 @@ export default function Tab() {
     const hasSelection = useObjectsStore((s) => s.selected) !== null;
     const [saveMsg, setSaveMsg] = useState("");
     const [ghost, setGhost] = useState(false);
+    const split = useViewStore((s) => s.split);
+    const [exporting, setExporting] = useState(false);
     useEffect(() => {
         EventBus.on("ghost-changed", setGhost);
         return () => {
@@ -81,10 +85,22 @@ export default function Tab() {
     return (
         <>
             <div className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center ">
-                <div className="bg-[#2e2c2c] w-full p-3 h-[99%] rounded-lg flex flex-col border-2 border-[#878080] gap-5">
+                <div className="bg-[#2e2c2c] w-full p-3 h-[99%] rounded-lg flex flex-col border-2 border-[#878080] gap-3 overflow-y-auto">
                     <div className="flex flex-col gap-1">
                         {modeButton("setup", "Setup")}
                         {modeButton("pose", "Pose")}
+                        <button
+                            title="Split view: edit on one side, watch the pose on the other"
+                            onClick={() => useViewStore.getState().toggleSplit()}
+                            className={[
+                                "px-2 py-1 rounded text-sm cursor-pointer",
+                                split
+                                    ? "bg-[#ffd54f] text-black"
+                                    : "bg-[#4c4747] text-white hover:bg-[#5d5757]",
+                            ].join(" ")}
+                        >
+                            split view
+                        </button>
                     </div>
                     <div className="flex flex-col gap-1">
                         <button
@@ -178,6 +194,25 @@ export default function Tab() {
                     >
                         duplicate
                     </button>
+                    {/* in setup there is no timeline, so its two setup tools live here */}
+                    {setup && (
+                        <>
+                            <button
+                                title="Add 2-bone IK (select a parent bone and its child first)"
+                                onClick={() => EventBus.emit("add-ik")}
+                                className={addClass(hasSelection)}
+                            >
+                                add IK
+                            </button>
+                            <button
+                                title="Export the skeleton and the animations as a JSON file for your game"
+                                onClick={() => setExporting(true)}
+                                className={addClass(true)}
+                            >
+                                export
+                            </button>
+                        </>
+                    )}
                     {!setup && (
                         <button
                             onClick={resetPose}
@@ -188,6 +223,7 @@ export default function Tab() {
                     )}
                 </div>
             </div>
+            {exporting && <ExportDialog onClose={() => setExporting(false)} />}
         </>
     );
 }

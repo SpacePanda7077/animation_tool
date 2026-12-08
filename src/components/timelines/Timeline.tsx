@@ -121,7 +121,7 @@ export default function Timeline() {
         };
         el.addEventListener("wheel", onWheel, { passive: false });
         return () => el.removeEventListener("wheel", onWheel);
-    }, [collapsed]);
+    }, [collapsed, mode]);
 
     // keep the playhead in view while playing
     useEffect(() => {
@@ -163,6 +163,9 @@ export default function Timeline() {
     for (let f = 0; f <= end; f += labelStep) labels.push(f);
 
     const areaW = PAD * 2 + end * ppf;
+
+    // animating happens in pose mode; in setup the space belongs to the canvas
+    if (!posing) return null;
 
     return (
         <div
@@ -424,11 +427,6 @@ export default function Timeline() {
                         <span className="text-xs text-[#ff8a65]">{notice}</span>
                     )}
 
-                    {!posing && (
-                        <span className="text-xs text-[#ffd54f]">
-                            Switch to Pose mode to animate
-                        </span>
-                    )}
                 </div>
 
                 {/* ---------- tracks ---------- */}

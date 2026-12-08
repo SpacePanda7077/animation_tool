@@ -117,6 +117,13 @@ export class Game extends Scene {
         this.setGhost(!Bone.ghost);
     };
     private onToggleGhost = () => this.setGhost(!Bone.ghost);
+    /** the split view opened / closed: slide the camera by this many screen (CSS) pixels */
+    private onSplitShift = (pixels: number) => {
+        const cam = this.cameras.main;
+        const box = this.game.canvas.getBoundingClientRect();
+        if (box.width)
+            cam.scrollX += (pixels * (this.scale.width / box.width)) / cam.zoom;
+    };
 
     /** A: select everything. In pose mode only the bones (objects just follow them). */
     private onSelectAllKey = (e: KeyboardEvent) => {
@@ -164,6 +171,7 @@ export class Game extends Scene {
         this.input.keyboard?.on("keydown", this.onGhostKey);
         this.input.keyboard?.on("keydown", this.onSelectAllKey);
         EventBus.on("toggle-ghost", this.onToggleGhost);
+        EventBus.on("split-shift", this.onSplitShift);
 
         this.objectBuilder = new ObjectBuilder(this, this.grid);
         this.EventHandler = new EventHandler(this.objectBuilder);
@@ -227,6 +235,7 @@ export class Game extends Scene {
             EventBus.off("add-ik");
             EventBus.off("delete-ik");
             EventBus.off("toggle-ghost", this.onToggleGhost);
+            EventBus.off("split-shift", this.onSplitShift);
             this.input?.keyboard?.off("keydown", this.onGhostKey);
             this.input?.keyboard?.off("keydown", this.onSelectAllKey);
             Bone.all.clear();

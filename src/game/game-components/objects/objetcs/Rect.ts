@@ -430,6 +430,32 @@ export class Rect implements BoneAttachment {
         return !this.hidden;
     }
 
+    /** where the rect is in SETUP (in pose mode a bone may have carried it somewhere else) */
+    placement(): { x: number; y: number; rot: number } {
+        return (
+            this.setupPose ?? {
+                x: this.rect.x,
+                y: this.rect.y,
+                rot: this.rect.rotation,
+            }
+        );
+    }
+
+    /** put the rect in its setup place and unlock it for a moment; the returned function undoes both */
+    protected borrowSetup(): () => void {
+        const r = this.rect;
+        const now = { x: r.x, y: r.y, rot: r.rotation, locked: this.locked };
+        const setup = this.placement();
+        r.setPosition(setup.x, setup.y);
+        r.setRotation(setup.rot);
+        this.locked = false;
+        return () => {
+            r.setPosition(now.x, now.y);
+            r.setRotation(now.rot);
+            this.locked = now.locked;
+        };
+    }
+
     // ---------- undo / redo support ----------
 
     snapshot(): RectState {

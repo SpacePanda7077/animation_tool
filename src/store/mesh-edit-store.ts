@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { Mesh } from "../game/game-components/objects/objetcs/Mesh";
-import type { Bone } from "../game/game-components/objects/objetcs/Bone";
+import { Bone } from "../game/game-components/objects/objetcs/Bone";
 
 /** Spine-style tools. modify / create / delete / new shape the mesh; bind / paint work on bones and weights */
 export type MeshTool =
@@ -9,7 +9,9 @@ export type MeshTool =
     | "delete"
     | "new"
     | "bind"
-    | "paint";
+    | "paint"
+    /** pose mode only: leave the mesh alone and move bones */
+    | "pose";
 
 type P = { x: number; y: number };
 
@@ -23,6 +25,8 @@ type mesh_edit_store_type = {
     detail: number;
     perBone: number;
     showTriangles: boolean;
+    /** size of the vertex dots (1 = normal) */
+    dotSize: number;
     /** "paint": the bone being painted, brush size (screen pixels) and strength */
     brushBone: Bone | null;
     brushSize: number;
@@ -40,6 +44,7 @@ type mesh_edit_store_type = {
                 | "detail"
                 | "perBone"
                 | "showTriangles"
+                | "dotSize"
                 | "brushBone"
                 | "brushSize"
                 | "brushStrength"
@@ -67,15 +72,19 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set, get) => ({
     detail: 1,
     perBone: 4,
     showTriangles: true,
+    dotSize: 1,
     brushBone: null,
     brushSize: 30,
     brushStrength: 0.15,
     notice: null,
 
     begin: (mesh) => {
-        // a mesh nobody has shaped yet starts with drawing its outline
-        const fresh = mesh.outline.length === 0 && !mesh.hasWeights;
-        mesh.ensureHull();
+        // a mesh nobody has shaped yet starts with drawing its outline (that needs setup mode)
+        const fresh =
+            mesh.outline.length === 0 &&
+            !mesh.hasWeights &&
+            Bone.mode === "setup";
+        mesh.inSetup(() => mesh.ensureHull());
         set({
             target: mesh,
             tool: fresh ? "new" : "modify",
@@ -103,33 +112,33 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set, get) => ({
     finishOutline: () => {
         const { target, draft, detail } = get();
         if (!target) return;
-        const problem = target.setOutline(draft, detail);
+        const problem = target.inSetup(() => target.setOutline(draft, detail));
         if (problem) set({ notice: problem });
         else set({ draft: [], tool: "modify", notice: summary(target) });
     },
     generate: () => {
         const { target, detail } = get();
         if (!target) return;
-        target.generate(detail);
+        target.inSetup(() => target.generate(detail));
         set({ notice: summary(target) });
     },
     trace: () => {
         const { target, detail } = get();
         if (!target) return;
-        const problem = target.trace(detail);
+        const problem = target.inSetup(() => target.trace(detail));
         set({ draft: [], tool: "modify", notice: problem ?? summary(target) });
     },
     reset: () => {
         const { target } = get();
         if (!target) return;
-        target.reset();
+        target.inSetup(() => target.reset());
         set({ draft: [], tool: "modify", notice: summary(target) });
     },
     toggleBone: (bone) => {
         const { target, brushBone } = get();
         if (!target) return;
         if (target.boundBones().includes(bone)) {
-            target.unbindBone(bone);
+            target.inSetup(() => target.unbindBone(bone));
             set({
                 brushBone:
                     brushBone === bone
@@ -138,7 +147,7 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set, get) => ({
                 notice: `Unbound ${bone.name}.`,
             });
         } else {
-            target.bindBone(bone);
+            target.inSetup(() => target.bindBone(bone));
             set({ brushBone: bone, notice: `Bound ${bone.name}.` });
         }
     },
@@ -148,10 +157,8 @@ export const useMeshEditStore = create<mesh_edit_store_type>()((set, get) => ({
         const outline = target.drawn.length
             ? target.drawn
             : target.hullPoints();
-        const problem = target.generateSegments(
-            outline,
-            target.boundBones(),
-            perBone,
+        const problem = target.inSetup(() =>
+            target.generateSegments(outline, target.boundBones(), perBone),
         );
         set({ notice: problem ?? summary(target) });
     },

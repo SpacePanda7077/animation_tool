@@ -4,6 +4,7 @@ import "./App.css";
 import Tab from "./components/tab/Tab";
 import Inspector from "./components/tab/Inspector";
 import Timeline from "./components/timelines/Timeline";
+import PreviewPanel from "./components/preview/PreviewPanel";
 
 function App() {
     //  References to the PhaserGame component (game and scene are exposed)
@@ -13,6 +14,7 @@ function App() {
             <PhaserGame ref={phaserRef} />
             <div>
                 <Tab />
+                <PreviewPanel />
                 <Inspector />
                 <Timeline />
             </div>

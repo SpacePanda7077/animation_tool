@@ -145,6 +145,8 @@ export class Mesh extends Rect {
 
     /** pose mode: per vertex, per weight, the bone and the vertex in that bone's frame at bind time */
     private bound = false;
+    /** inside atRest(): rigidPoint answers for the setup placement */
+    private atSetup = false;
     private bindBones: (Bone | null)[][] = [];
     private bindX: number[][] = [];
     private bindY: number[][] = [];
@@ -240,12 +242,139 @@ export class Mesh extends Rect {
 
     /** where the rectangle puts a vertex in the world (the rigid placement) */
     rigidPoint(v: { x: number; y: number }): { x: number; y: number } {
-        const r = this.rect;
-        const lx = v.x * r.displayWidth;
-        const ly = v.y * r.displayHeight;
-        const c = Math.cos(r.rotation);
-        const s = Math.sin(r.rotation);
+        const r = this.frame();
+        const lx = v.x * this.rect.displayWidth;
+        const ly = v.y * this.rect.displayHeight;
+        const c = Math.cos(r.rot);
+        const s = Math.sin(r.rot);
         return { x: r.x + lx * c - ly * s, y: r.y + lx * s + ly * c };
+    }
+
+    /** the placement rigidPoint works from: where the rect is now, or its setup place inside atRest() */
+    private frame() {
+        if (this.atSetup) return this.placement();
+        const r = this.rect;
+        return { x: r.x, y: r.y, rot: r.rotation };
+    }
+
+    // ------------------------------------------------------------------
+    // Editing while posed
+    // ------------------------------------------------------------------
+
+    /** ask questions about the SETUP shape (vertexAt, hullEdgeAt, canConnect...), also while posing */
+    atRest<T>(fn: () => T): T {
+        const before = this.atSetup;
+        this.atSetup = true;
+        try {
+            return fn();
+        } finally {
+            this.atSetup = before;
+        }
+    }
+
+    /**
+     * Change the mesh in any mode. While posing, the skeleton and this rectangle go back to setup for the
+     * length of the change, the mesh is bound again, and the pose comes back, so you see the result bent.
+     */
+    inSetup<T>(fn: () => T): T {
+        if (Bone.mode !== "pose") return fn();
+        const roots = [...Bone.all].filter((b) => b.alive && !b.parent);
+        Bone.mode = "setup";
+        roots.forEach((b) => b.layout());
+        const back = this.borrowSetup();
+        try {
+            return fn();
+        } finally {
+            this.bindPose();
+            Bone.mode = "pose";
+            back();
+            roots.forEach((b) => b.layout());
+            this.updateHandles();
+        }
+    }
+
+    /** the vertices of the setup shape (world) */
+    restPoints() {
+        return this.atRest(() => this.vertices.map((v) => this.rigidPoint(v)));
+    }
+
+    /** the vertices where they are drawn right now (bent, while posing) */
+    shownPoints() {
+        if (Bone.mode !== "pose") return this.restPoints();
+        const out = this.mesh.vertices;
+        return this.vertices.map((_, i) => ({ x: out[i * 4], y: out[i * 4 + 1] }));
+    }
+
+    /** a point on the picture as it is drawn -> the same spot of the setup shape */
+    toRest(wx: number, wy: number, near: number) {
+        if (Bone.mode !== "pose") return { x: wx, y: wy };
+        return this.carry(
+            { x: wx, y: wy },
+            this.shownPoints(),
+            this.restPoints(),
+            near,
+        );
+    }
+
+    /** the opposite of toRest */
+    toShown(p: { x: number; y: number }, near: number) {
+        if (Bone.mode !== "pose") return p;
+        return this.carry(p, this.restPoints(), this.shownPoints(), near);
+    }
+
+    /** move a point from one shape of the mesh to the same spot in another shape */
+    private carry(
+        p: { x: number; y: number },
+        from: { x: number; y: number }[],
+        to: { x: number; y: number }[],
+        near: number,
+    ) {
+        let best = -1;
+        let bestD = Infinity;
+        from.forEach((q, i) => {
+            const d = Math.hypot(q.x - p.x, q.y - p.y);
+            if (d < bestD) {
+                bestD = d;
+                best = i;
+            }
+        });
+        if (best < 0) return p;
+        const beside = () => ({
+            x: to[best].x + p.x - from[best].x,
+            y: to[best].y + p.y - from[best].y,
+        });
+        if (bestD <= near) return beside();
+        // on the outline: stay exactly on it
+        for (let i = 0; i < this.outline.length; i++) {
+            const a = this.outline[i];
+            const b = this.outline[(i + 1) % this.outline.length];
+            const A = from[a];
+            const B = from[b];
+            if (distToSegment(p.x, p.y, A.x, A.y, B.x, B.y) > near * 0.7) continue;
+            const dx = B.x - A.x;
+            const dy = B.y - A.y;
+            const t = Math.max(
+                0,
+                Math.min(
+                    1,
+                    ((p.x - A.x) * dx + (p.y - A.y) * dy) / (dx * dx + dy * dy || 1),
+                ),
+            );
+            return {
+                x: to[a].x + (to[b].x - to[a].x) * t,
+                y: to[a].y + (to[b].y - to[a].y) * t,
+            };
+        }
+        for (let t = 0; t < this.indices.length; t += 3) {
+            const ids = [this.indices[t], this.indices[t + 1], this.indices[t + 2]];
+            const w = barycentric(p, from[ids[0]], from[ids[1]], from[ids[2]]);
+            if (!w || w.some((c) => c < -1e-6)) continue;
+            return {
+                x: to[ids[0]].x * w[0] + to[ids[1]].x * w[1] + to[ids[2]].x * w[2],
+                y: to[ids[0]].y * w[0] + to[ids[1]].y * w[1] + to[ids[2]].y * w[2],
+            };
+        }
+        return beside();
     }
 
     // ------------------------------------------------------------------
@@ -432,14 +561,14 @@ export class Mesh extends Rect {
 
     /** a world point -> unit space (the opposite of rigidPoint) */
     unitFromWorld(wx: number, wy: number): { x: number; y: number } {
-        const r = this.rect;
+        const r = this.frame();
         const dx = wx - r.x;
         const dy = wy - r.y;
-        const c = Math.cos(r.rotation);
-        const s = Math.sin(r.rotation);
+        const c = Math.cos(r.rot);
+        const s = Math.sin(r.rot);
         return {
-            x: (dx * c + dy * s) / (r.displayWidth || 1),
-            y: (-dx * s + dy * c) / (r.displayHeight || 1),
+            x: (dx * c + dy * s) / (this.rect.displayWidth || 1),
+            y: (-dx * s + dy * c) / (this.rect.displayHeight || 1),
         };
     }
 
@@ -1027,11 +1156,13 @@ export class Mesh extends Rect {
         wy: number,
         radius: number,
         amount: number,
+        /** where the vertices are on screen (posing); default: the setup shape */
+        at?: { x: number; y: number }[],
     ) {
         if (this.locked) return;
         let hit = false;
-        for (const v of this.vertices) {
-            const p = this.rigidPoint(v);
+        for (const [i, v] of this.vertices.entries()) {
+            const p = at?.[i] ?? this.rigidPoint(v);
             const d = Math.hypot(p.x - wx, p.y - wy);
             if (d > radius) continue;
             v.weights = paintWeight(
