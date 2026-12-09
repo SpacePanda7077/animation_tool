@@ -4,6 +4,11 @@ import { Bone } from "./objects/objetcs/Bone";
 import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore } from "../../store/object-store";
 import { history } from "./history";
+import { useViewStore } from "../../store/view-store";
+
+/** is there a pose view to animate? pose mode, or the split view's pose side next to the setup editor */
+const animating = () =>
+    useObjectsStore.getState().mode === "pose" || useViewStore.getState().split;
 
 /** how the value moves from a key to the NEXT key */
 export type Interp = "linear" | "smooth" | "step";
@@ -216,7 +221,7 @@ class Animation {
         if (e.ctrlKey || e.metaKey) {
             const t = e.target as HTMLElement | null;
             if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
-            if (useObjectsStore.getState().mode !== "pose") return;
+            if (!animating()) return;
             if (e.code === "KeyC") {
                 e.preventDefault();
                 this.copyClip();
@@ -226,7 +231,7 @@ class Animation {
             }
             return;
         }
-        if (useObjectsStore.getState().mode !== "pose") return;
+        if (!animating()) return;
         const st = useAnimationStore.getState();
         if (e.code === "KeyI") {
             e.preventDefault();
@@ -441,7 +446,7 @@ class Animation {
 
     /** Set the pose of every animated bone from its keys at the playhead, then lay everything out. */
     apply() {
-        if (!this.builder || useObjectsStore.getState().mode !== "pose") return;
+        if (!this.builder || !animating()) return;
         const { tracks, frame } = useAnimationStore.getState();
         const registry = this.builder.registry;
         // scrubbing / playing must not become undo steps
@@ -468,7 +473,7 @@ class Animation {
 
     play() {
         const st = useAnimationStore.getState();
-        if (st.playing || useObjectsStore.getState().mode !== "pose") return;
+        if (st.playing || !animating()) return;
         const start = !st.loop && st.frame >= st.end ? 0 : st.frame;
         useAnimationStore.setState({ playing: true, frame: start });
         history.hold();
@@ -536,7 +541,7 @@ class Animation {
 
     /** I: key the pose of every selected bone on the current frame */
     insertKeys() {
-        if (useObjectsStore.getState().mode !== "pose") return;
+        if (!animating()) return;
         const st = useAnimationStore.getState();
         const frame = Math.round(st.frame);
         const tracks = copyTracks(st.tracks);
@@ -562,7 +567,7 @@ class Animation {
 
     /** key one bone on any frame (double click in the timeline): keeps what the track already says there */
     insertKeyAt(boneId: string, frame: number) {
-        if (useObjectsStore.getState().mode !== "pose" || !this.builder) return;
+        if (!animating() || !this.builder) return;
         const b = this.builder.registry.get(boneId);
         if (!(b instanceof Bone) || !b.alive) return;
         const st = useAnimationStore.getState();
@@ -731,7 +736,7 @@ class Animation {
 
     /** Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes flipped onto the opposite-side bones */
     pasteClip(flip: boolean) {
-        if (useObjectsStore.getState().mode !== "pose" || !this.builder) return;
+        if (!animating() || !this.builder) return;
         const st = useAnimationStore.getState();
         const clip = st.clip;
         if (!clip) return;

@@ -61,7 +61,11 @@ export default function Tab() {
 
     const modeButton = (m: "setup" | "pose", label: string) => (
         <button
-            onClick={() => setMode(m)}
+            onClick={() => {
+                // the split view's left side is setup; asking for full pose mode closes it
+                if (m === "pose" && split) useViewStore.getState().toggleSplit();
+                setMode(m);
+            }}
             className={[
                 "px-2 py-1 rounded text-sm cursor-pointer",
                 mode === m
@@ -90,7 +94,7 @@ export default function Tab() {
                         {modeButton("setup", "Setup")}
                         {modeButton("pose", "Pose")}
                         <button
-                            title="Split view: edit on one side, watch the pose on the other"
+                            title="Split view: setup on the left, pose on the right"
                             onClick={() => useViewStore.getState().toggleSplit()}
                             className={[
                                 "px-2 py-1 rounded text-sm cursor-pointer",
@@ -213,7 +217,7 @@ export default function Tab() {
                             </button>
                         </>
                     )}
-                    {!setup && (
+                    {(!setup || split) && (
                         <button
                             onClick={resetPose}
                             className="text-left cursor-pointer text-sm"

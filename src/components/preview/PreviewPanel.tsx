@@ -2,41 +2,59 @@ import { useEffect, useRef, useState } from "react";
 import { EventBus } from "../../game/EventBus";
 import { useObjectsStore } from "../../store/object-store";
 import { useViewStore } from "../../store/view-store";
+import { animation } from "../../game/game-components/animation";
 import {
-    animation,
-    sample,
-    useAnimationStore,
-} from "../../game/game-components/animation";
-import { drawPreview, previewScene } from "../../game/game-components/preview";
-import type { Bone } from "../../game/game-components/objects/objetcs/Bone";
+    drawPreview,
+    pickBone,
+    poseOffsetFor,
+    previewScene,
+    type PreviewBone,
+} from "../../game/game-components/preview";
+import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 
 /**
- * The right half of the split view: the pose, live, while you edit on the left.
- * In pose mode it follows the timeline. In setup mode (no timeline) it has its own play button and slider.
+ * The right half of the split view: POSE. The editor on the left is always in setup while this is open.
+ * Drag a bone here to pose it; the timeline below animates this side (I keys the selected bones).
+ * Pose values don't show in setup, so posing here never disturbs what you edit on the left.
  */
 export default function PreviewPanel() {
     const split = useViewStore((s) => s.split);
     return split ? <Preview /> : null;
 }
 
+type Drag =
+    | { kind: "pan" }
+    | { kind: "rotate"; bone: Bone; last: number }
+    | { kind: "move"; bone: Bone; dx: number; dy: number };
+
+const readPose = (b: Bone) => ({ rot: b.poseRel, x: b.poseX, y: b.poseY });
+
 function Preview() {
     const mode = useObjectsStore((s) => s.mode);
-    const posing = mode === "pose";
-    const { end, fps, loop, playing, frame, tracks, currentName, animations } =
-        useAnimationStore();
     const panel = useRef<HTMLDivElement>(null);
     const canvas = useRef<HTMLCanvasElement>(null);
-    /** setup mode: the preview's own playhead */
-    const [own, setOwn] = useState({ frame: 0, playing: false });
-    const ownRef = useRef(own);
-    ownRef.current = own;
     const [showBones, setShowBones] = useState(true);
     const bonesRef = useRef(showBones);
     bonesRef.current = showBones;
     /** zoom and pan on top of "fit everything" */
     const view = useRef({ zoom: 1, x: 0, y: 0 });
     const fit = useRef<{ x: number; y: number; scale: number } | null>(null);
+    /** what was drawn last, to find bones under the mouse */
+    const drawn = useRef<Map<Bone, PreviewBone>>(new Map());
+    const drag = useRef<Drag | null>(null);
+
+    // the left side stays in setup (undo can bring pose mode back)
+    useEffect(() => {
+        if (mode === "pose") useObjectsStore.getState().setMode("setup");
+    }, [mode]);
+
+    // take the pose of the playhead when opening, stop playing when closing
+    useEffect(() => {
+        useObjectsStore.getState().setMode("setup");
+        animation.apply();
+        return () => animation.stop();
+    }, []);
 
     // the editor slides left, so what you were looking at is not hidden under the preview
     useEffect(() => {
@@ -46,28 +64,6 @@ function Preview() {
             EventBus.emit("split-shift", -width / 2);
         };
     }, []);
-
-    // setup mode playback
-    useEffect(() => {
-        if (posing || !own.playing) return;
-        let raf = 0;
-        let last = performance.now();
-        const tick = (now: number) => {
-            const step = ((now - last) / 1000) * fps;
-            last = now;
-            setOwn((o) => {
-                let f = o.frame + step;
-                if (f >= end) {
-                    if (!loop) return { frame: end, playing: false };
-                    f = end > 0 ? f % end : 0;
-                }
-                return { ...o, frame: f };
-            });
-            raf = requestAnimationFrame(tick);
-        };
-        raf = requestAnimationFrame(tick);
-        return () => cancelAnimationFrame(raf);
-    }, [posing, own.playing, fps, end, loop]);
 
     // draw every frame: anything in the editor may have changed
     useEffect(() => {
@@ -87,17 +83,8 @@ function Preview() {
             }
 
             const objects = useObjectsStore.getState().objects;
-            const inPose = useObjectsStore.getState().mode === "pose";
-            const anim = useAnimationStore.getState();
-            const pose = (b: Bone) => {
-                // pose mode: the bones already hold what you see. setup: read the keys at the preview's frame
-                const key =
-                    !inPose && anim.tracks[b.id]
-                        ? sample(anim.tracks[b.id], ownRef.current.frame)
-                        : null;
-                return key ?? { rot: b.poseRel, x: b.poseX, y: b.poseY };
-            };
-            const scene = previewScene(objects, pose);
+            const scene = previewScene(objects, readPose);
+            drawn.current = scene.posed;
 
             if (!fit.current) {
                 const xs: number[] = [];
@@ -156,16 +143,19 @@ function Preview() {
             );
             if (bonesRef.current) {
                 ctx.lineCap = "round";
-                for (const b of scene.bones) {
-                    ctx.strokeStyle = "rgba(255,255,255,0.55)";
-                    ctx.lineWidth = 3 / scale;
+                for (const [bone, b] of scene.posed) {
+                    if (bone.hidden) continue;
+                    ctx.strokeStyle = Bone.selection.has(bone)
+                        ? "#ffd54f"
+                        : "rgba(255,255,255,0.65)";
+                    ctx.lineWidth = 4 / scale;
                     ctx.beginPath();
                     ctx.moveTo(b.x, b.y);
                     ctx.lineTo(b.tipX, b.tipY);
                     ctx.stroke();
                     ctx.fillStyle = "#fff000";
                     ctx.beginPath();
-                    ctx.arc(b.x, b.y, 2.5 / scale, 0, Math.PI * 2);
+                    ctx.arc(b.x, b.y, 3.5 / scale, 0, Math.PI * 2);
                     ctx.fill();
                 }
             }
@@ -196,19 +186,83 @@ function Preview() {
         return () => el.removeEventListener("wheel", wheel);
     }, []);
 
-    const pan = (e: React.PointerEvent<HTMLCanvasElement>) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        e.preventDefault();
-    };
-    const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
-        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        view.current.x += e.movementX;
-        view.current.y += e.movementY;
+    /** a mouse position in the pose view's world, and the size of one screen pixel there */
+    const toWorld = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        const box = e.currentTarget.getBoundingClientRect();
+        const f = fit.current ?? { x: 0, y: 0, scale: 1 };
+        const v = view.current;
+        const scale = f.scale * v.zoom;
+        return {
+            x: (e.clientX - box.left - box.width / 2 - v.x) / scale + f.x,
+            y: (e.clientY - box.top - box.height / 2 - v.y) / scale + f.y,
+            pixel: 1 / scale,
+        };
     };
 
-    const isPlaying = posing ? playing : own.playing;
-    const shown = Math.round(posing ? frame : own.frame);
-    const nothing = Object.keys(tracks).length === 0;
+    const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        (document.activeElement as HTMLElement | null)?.blur();
+        const m = toWorld(e);
+        const hit =
+            e.button === 0 && bonesRef.current
+                ? pickBone(drawn.current, m, 9 * m.pixel)
+                : null;
+        if (!hit) {
+            drag.current = { kind: "pan" };
+            return;
+        }
+        animation.stop();
+        const { bone } = hit;
+        if (e.shiftKey || !Bone.selection.has(bone))
+            Bone.click(bone, e.shiftKey);
+        else Bone.setSelection([...Bone.selection], bone);
+        const at = drawn.current.get(bone)!;
+        // grab the pivot to move (a bone glued to its parent's tip only turns), anywhere else to rotate
+        drag.current =
+            hit.pivot && !(bone.parent && bone.connected)
+                ? { kind: "move", bone, dx: at.x - m.x, dy: at.y - m.y }
+                : {
+                      kind: "rotate",
+                      bone,
+                      last: Math.atan2(m.y - at.y, m.x - at.x),
+                  };
+    };
+
+    const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        const d = drag.current;
+        if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        if (d.kind === "pan") {
+            view.current.x += e.movementX;
+            view.current.y += e.movementY;
+            return;
+        }
+        const m = toWorld(e);
+        const at = drawn.current.get(d.bone);
+        if (!at) return;
+        if (d.kind === "rotate") {
+            const angle = Math.atan2(m.y - at.y, m.x - at.x);
+            // the short way round
+            d.bone.poseRel += Math.atan2(
+                Math.sin(angle - d.last),
+                Math.cos(angle - d.last),
+            );
+            d.last = angle;
+        } else {
+            const to = poseOffsetFor(d.bone, drawn.current, {
+                x: m.x + d.dx,
+                y: m.y + d.dy,
+            });
+            d.bone.poseX = to.x;
+            d.bone.poseY = to.y;
+        }
+        d.bone.layout(); // tells the editor something changed (undo, inspector)
+        drawn.current = previewScene(
+            useObjectsStore.getState().objects,
+            readPose,
+        ).posed;
+    };
+
     const button =
         "text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1";
 
@@ -219,11 +273,11 @@ function Preview() {
             style={{
                 right: "calc(20vw + 0.5rem)",
                 width: "calc((80vw - 9.5rem) / 2)",
-                bottom: posing ? 266 : 8,
+                bottom: 266, // above the timeline
             }}
         >
             <div className="flex items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-xs text-white">
-                <span className="font-semibold flex-1">Pose preview</span>
+                <span className="font-semibold flex-1">POSE</span>
                 <label className="flex items-center gap-1 text-[#b5b0b0]">
                     <input
                         type="checkbox"
@@ -250,59 +304,15 @@ function Preview() {
             </div>
             <canvas
                 ref={canvas}
-                className="flex-1 min-h-0 w-full cursor-grab touch-none"
-                onPointerDown={pan}
+                className="flex-1 min-h-0 w-full cursor-crosshair touch-none"
+                onPointerDown={down}
                 onPointerMove={move}
+                onPointerUp={() => (drag.current = null)}
             />
-            <div className="flex items-center gap-2 px-2 py-1.5 border-t border-[#5a5555] text-xs text-white">
-                <button
-                    className={button}
-                    onClick={() => {
-                        if (posing) animation.toggle();
-                        else
-                            setOwn((o) => ({
-                                frame: o.frame >= end ? 0 : o.frame,
-                                playing: !o.playing,
-                            }));
-                    }}
-                >
-                    {isPlaying ? "⏸" : "▶"}
-                </button>
-                <select
-                    value={currentName}
-                    onChange={(e) => animation.switchTo(e.target.value)}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    className="bg-[#1f1d1d] rounded px-1 py-1 border border-[#5a5555] max-w-[110px]"
-                >
-                    {Object.keys(animations).map((n) => (
-                        <option key={n} value={n}>
-                            {n}
-                        </option>
-                    ))}
-                </select>
-                <input
-                    type="range"
-                    min={0}
-                    max={end}
-                    value={shown}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                        const f = Number(e.target.value);
-                        if (posing) {
-                            animation.stop();
-                            animation.setFrame(f);
-                        } else setOwn({ frame: f, playing: false });
-                    }}
-                    className="flex-1 min-w-0"
-                />
-                <span className="w-8 text-right text-[#b5b0b0]">{shown}</span>
+            <div className="px-2 py-1 border-t border-[#5a5555] text-[11px] text-[#878080]">
+                Drag a bone to rotate it, a root's yellow dot to move it. I keys
+                the selected bones. Drag empty space to pan, wheel to zoom.
             </div>
-            {nothing && (
-                <div className="px-2 pb-1 text-[11px] text-[#878080]">
-                    No keys in this animation yet: this shows the last pose you
-                    made in pose mode.
-                </div>
-            )}
         </div>
     );
 }

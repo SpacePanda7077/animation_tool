@@ -185,7 +185,7 @@ export function previewScene(
         });
     }
 
-    return { parts, bones: [...posed.values()] };
+    return { parts, bones: [...posed.values()], posed };
 }
 
 /** draw the parts on a 2D canvas (the context is already in world coordinates) */
@@ -269,4 +269,48 @@ export function drawPreview(
             ctx.restore();
         }
     }
+}
+
+/** the bone under a point of the pose view (nearest within `reach`), and whether the point is on its pivot */
+export function pickBone(
+    posed: Map<Bone, PreviewBone>,
+    p: P,
+    reach: number,
+): { bone: Bone; pivot: boolean } | null {
+    let best: Bone | null = null;
+    let bestD = reach;
+    for (const [bone, q] of posed) {
+        if (bone.hidden) continue;
+        const dx = q.tipX - q.x;
+        const dy = q.tipY - q.y;
+        const t = Math.max(
+            0,
+            Math.min(1, ((p.x - q.x) * dx + (p.y - q.y) * dy) / (dx * dx + dy * dy || 1)),
+        );
+        const d = Math.hypot(p.x - q.x - dx * t, p.y - q.y - dy * t);
+        // <= : where two bones meet, the child (listed later) wins
+        if (d <= bestD) {
+            bestD = d;
+            best = bone;
+        }
+    }
+    if (!best) return null;
+    const q = posed.get(best)!;
+    return { bone: best, pivot: Math.hypot(p.x - q.x, p.y - q.y) <= reach };
+}
+
+/** the pose translation that puts a bone's pivot on `to` (the reverse of skeleton()) */
+export function poseOffsetFor(
+    bone: Bone,
+    posed: Map<Bone, PreviewBone>,
+    to: P,
+): P {
+    const parent = bone.parent ? posed.get(bone.parent) : undefined;
+    if (!parent) return { x: to.x - bone.baseX, y: to.y - bone.baseY };
+    const anchor = bone.connected ? { x: parent.tipX, y: parent.tipY } : parent;
+    const local = into({ ...parent, x: anchor.x, y: anchor.y }, to);
+    return {
+        x: local.x - (bone.connected ? 0 : bone.offX),
+        y: local.y - (bone.connected ? 0 : bone.offY),
+    };
 }

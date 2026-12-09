@@ -10,6 +10,7 @@ import {
 } from "../../game/game-components/animation";
 import { EventBus } from "../../game/EventBus";
 import ExportDialog from "./ExportDialog";
+import { useViewStore } from "../../store/view-store";
 
 const NAME_W = 150; // width of the bone names column
 const PAD = 14; // space left / right of the frame range
@@ -55,7 +56,9 @@ export default function Timeline() {
     const [renameValue, setRenameValue] = useState("");
 
     const animNames = Object.keys(animations);
-    const posing = mode === "pose";
+    // pose mode, or the split view's pose side
+    const split = useViewStore((s) => s.split);
+    const posing = mode === "pose" || split;
     const cur = Math.round(frame);
     const scrollRef = useRef<HTMLDivElement>(null);
     const rulerRef = useRef<HTMLDivElement>(null);
@@ -121,7 +124,7 @@ export default function Timeline() {
         };
         el.addEventListener("wheel", onWheel, { passive: false });
         return () => el.removeEventListener("wheel", onWheel);
-    }, [collapsed, mode]);
+    }, [collapsed, mode, split]);
 
     // keep the playhead in view while playing
     useEffect(() => {
@@ -169,7 +172,7 @@ export default function Timeline() {
 
     const areaW = PAD * 2 + end * ppf;
 
-    // animating happens in pose mode; in setup the space belongs to the canvas
+    // no pose view to animate: in plain setup the space belongs to the canvas
     if (!posing) return null;
 
     return (
