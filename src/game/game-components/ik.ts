@@ -13,6 +13,8 @@ import { history } from "./history";
  *   always sits on the same side of the root -> target line as the pole.
  * - Bones under an active IK cannot be rotated/moved manually in pose mode;
  *   only the handles drive them.
+ * - The pole can be PARENTED to the target: it then keeps its offset from the target and travels with it
+ *   (dragging the pole while parented just changes the offset). Target and pole can each be hidden.
  * - A new IK keeps the chain exactly as it is and puts the pole on the side
  *   the chain currently bends to.
  */
@@ -29,6 +31,13 @@ export type IKState = {
     poleX: number;
     poleY: number;
     enabled: boolean;
+    /** pole follows the target, keeping poleOffX / poleOffY (older files: missing = not parented) */
+    poleParented?: boolean;
+    poleOffX?: number;
+    poleOffY?: number;
+    /** handle hidden in the editor (older files: missing = visible) */
+    targetHidden?: boolean;
+    poleHidden?: boolean;
 };
 
 let nextId = 1;
@@ -94,6 +103,15 @@ export class IKConstraint {
     poleX = 0;
     poleY = 0;
 
+    /** true = the pole is a child of the target: pole = target + (poleOffX, poleOffY) */
+    poleParented = false;
+    poleOffX = 0;
+    poleOffY = 0;
+
+    /** hide the handle (and its guide line) in the editor; the IK keeps working */
+    targetHidden = false;
+    poleHidden = false;
+
     private scene: Scene;
     private targetHandle: GameObjects.Arc;
     private poleHandle: GameObjects.Arc;
@@ -148,6 +166,7 @@ export class IKConstraint {
             if (Bone.mode !== "pose" || !this.enabled) return;
             this.targetX = p.worldX;
             this.targetY = p.worldY;
+            this.followTarget();
             this.solve();
             this.draw();
         });
@@ -162,6 +181,7 @@ export class IKConstraint {
             if (Bone.mode !== "pose" || !this.enabled) return;
             this.poleX = p.worldX;
             this.poleY = p.worldY;
+            this.captureOffset();
             this.solve();
             this.draw();
         });
@@ -209,6 +229,7 @@ export class IKConstraint {
     setTargetPos(x: number, y: number) {
         this.targetX = x;
         this.targetY = y;
+        this.followTarget();
         this.solve();
         this.draw();
         useObjectsStore.getState().bump();
@@ -216,7 +237,50 @@ export class IKConstraint {
     setPolePos(x: number, y: number) {
         this.poleX = x;
         this.poleY = y;
+        this.captureOffset();
         this.solve();
+        this.draw();
+        useObjectsStore.getState().bump();
+    }
+
+    // ---------- pole parenting / visibility ----------
+
+    /** while parented, the pole sits at target + offset (call after the target moved) */
+    private followTarget() {
+        if (!this.poleParented) return;
+        this.poleX = this.targetX + this.poleOffX;
+        this.poleY = this.targetY + this.poleOffY;
+    }
+
+    /** remember where the pole is relative to the target (call after the pole moved by hand) */
+    private captureOffset() {
+        if (!this.poleParented) return;
+        this.poleOffX = this.poleX - this.targetX;
+        this.poleOffY = this.poleY - this.targetY;
+    }
+
+    /**
+     * Parent the pole to the target. The pole does not move: its current distance from the target becomes the
+     * offset it keeps from now on. Un-parenting leaves it where it is.
+     */
+    setPoleParented(on: boolean) {
+        if (this.poleParented === on) return;
+        this.poleParented = on;
+        if (on) {
+            this.poleOffX = this.poleX - this.targetX;
+            this.poleOffY = this.poleY - this.targetY;
+        }
+        this.draw();
+        useObjectsStore.getState().bump();
+    }
+
+    setTargetHidden(v: boolean) {
+        this.targetHidden = v;
+        this.draw();
+        useObjectsStore.getState().bump();
+    }
+    setPoleHidden(v: boolean) {
+        this.poleHidden = v;
         this.draw();
         useObjectsStore.getState().bump();
     }
@@ -265,6 +329,7 @@ export class IKConstraint {
         if (this.destroyed || !this.enabled) return;
         this.targetX = this.boneB.poll.x;
         this.targetY = this.boneB.poll.y;
+        this.followTarget();
         const knee = this.kneeCross();
         if (Math.abs(knee) < 1) return; // straight chain: keep the pole where it is
         const r = this.getChainRootWorld();
@@ -275,6 +340,7 @@ export class IKConstraint {
             const pole = this.defaultPole();
             this.poleX = pole.x;
             this.poleY = pole.y;
+            this.captureOffset();
         }
     }
 
@@ -416,26 +482,46 @@ export class IKConstraint {
         this.line.setAlpha(ghost ? 0.3 : 1);
 
         const visible = Bone.mode === "pose" && this.enabled;
-        this.targetHandle.setVisible(visible);
-        this.poleHandle.setVisible(visible);
-        this.line.setVisible(visible);
+        const showTarget = visible && !this.targetHidden;
+        const showPole = visible && !this.poleHidden;
+        this.targetHandle.setVisible(showTarget);
+        this.poleHandle.setVisible(showPole);
+        // a hidden handle can't be picked up either
+        if (this.targetHandle.input)
+            this.targetHandle.input.enabled = showTarget && !ghost;
+        if (this.poleHandle.input)
+            this.poleHandle.input.enabled = showPole && !ghost;
+        this.line.setVisible(showTarget || showPole);
 
         this.line.clear();
-        if (!visible) return;
+        if (!showTarget && !showPole) return;
 
         // Pole guide line (knee / elbow → pole): the joint bends toward this
-        this.line.lineStyle(1, 0x9c27b0, 0.6);
-        this.line.beginPath();
-        this.line.moveTo(this.boneA.poll.x, this.boneA.poll.y);
-        this.line.lineTo(this.poleX, this.poleY);
-        this.line.strokePath();
+        if (showPole) {
+            this.line.lineStyle(1, 0x9c27b0, 0.6);
+            this.line.beginPath();
+            this.line.moveTo(this.boneA.poll.x, this.boneA.poll.y);
+            this.line.lineTo(this.poleX, this.poleY);
+            this.line.strokePath();
+        }
 
         // Target guide (tip → target)
-        this.line.lineStyle(1, 0x4caf50, 0.4);
-        this.line.beginPath();
-        this.line.moveTo(this.boneB.poll.x, this.boneB.poll.y);
-        this.line.lineTo(this.targetX, this.targetY);
-        this.line.strokePath();
+        if (showTarget) {
+            this.line.lineStyle(1, 0x4caf50, 0.4);
+            this.line.beginPath();
+            this.line.moveTo(this.boneB.poll.x, this.boneB.poll.y);
+            this.line.lineTo(this.targetX, this.targetY);
+            this.line.strokePath();
+        }
+
+        // parent link (target → pole): shows the pole travels with the target
+        if (this.poleParented && showTarget && showPole) {
+            this.line.lineStyle(1, 0xffffff, 0.25);
+            this.line.beginPath();
+            this.line.moveTo(this.targetX, this.targetY);
+            this.line.lineTo(this.poleX, this.poleY);
+            this.line.strokePath();
+        }
     }
 
     /**
@@ -478,6 +564,11 @@ export class IKConstraint {
             poleX: this.poleX,
             poleY: this.poleY,
             enabled: this.enabled,
+            poleParented: this.poleParented,
+            poleOffX: this.poleOffX,
+            poleOffY: this.poleOffY,
+            targetHidden: this.targetHidden,
+            poleHidden: this.poleHidden,
         };
     }
 
@@ -515,11 +606,13 @@ export class IKConstraint {
             if (c.destroyed || !c.enabled) continue;
             c.targetX = c.boneB.poll.x;
             c.targetY = c.boneB.poll.y;
+            c.followTarget();
             // a straight chain has no bend side: leave the pole, it decides which way the joint will bend
             if (Math.abs(c.kneeCross()) >= 1) {
                 const pole = c.defaultPole();
                 c.poleX = pole.x;
                 c.poleY = pole.y;
+                c.captureOffset();
             }
             c.draw();
         }

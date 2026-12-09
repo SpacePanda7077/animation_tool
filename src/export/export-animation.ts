@@ -101,13 +101,16 @@ function buildOneAnimation(
                 x: k.x,
                 y: k.y,
                 interp: k.interp,
+                ...(k.direct ? { direct: true } : {}),
             }));
         }
         // make the rotations continuous (each key within half a turn of the one before), so a game that
         // blends them with plain linear interpolation gets the same short-way-round motion as the editor
+        // (a key whose PREVIOUS key is "direct" keeps its own value: that segment must not be re-wrapped)
         let prev: number | null = null;
+        let prevDirect = false;
         for (const k of out) {
-            if (prev !== null) {
+            if (prev !== null && !prevDirect) {
                 const TAU = Math.PI * 2;
                 let d = (k.rotation - prev) % TAU;
                 if (d > Math.PI) d -= TAU;
@@ -115,6 +118,7 @@ function buildOneAnimation(
                 k.rotation = prev + d;
             }
             prev = k.rotation;
+            prevDirect = !!k.direct;
         }
         animBones[boneNames.get(bone)!] = out;
         keyCount += out.length;

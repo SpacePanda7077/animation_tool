@@ -154,6 +154,11 @@ export default function Timeline() {
                 ?.interp) ||
         "linear";
 
+    const selDirect = !!(
+        firstSel &&
+        tracks[firstSel.bone]?.find((k) => k.frame === firstSel.frame)?.direct
+    );
+
     const frameAt = (clientX: number, el: HTMLElement) =>
         Math.round((clientX - el.getBoundingClientRect().left - PAD) / ppf);
 
@@ -368,6 +373,19 @@ export default function Timeline() {
                         <option value="linear">Linear</option>
                         <option value="smooth">Smooth</option>
                         <option value="step">Step</option>
+                    </select>
+                    <select
+                        title="How the rotation of the selected keys reaches the next key. Short = the shortest way round. Direct = straight from this key's angle to the next key's angle (use it when a limb must swing the long way, e.g. an elbow through its range)."
+                        disabled={!posing || selected.length === 0}
+                        value={selDirect ? "direct" : "short"}
+                        onChange={(e) =>
+                            animation.setDirect(e.target.value === "direct")
+                        }
+                        onKeyDown={(e) => e.stopPropagation()}
+                        className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-1 border border-[#5a5555] disabled:opacity-40"
+                    >
+                        <option value="short">Rot: short way</option>
+                        <option value="direct">Rot: direct</option>
                     </select>
 
                     <span className="w-px h-5 bg-[#5a5555]" />

@@ -15,6 +15,12 @@ export type Key = {
     x: number; // bone.poseX
     y: number; // bone.poseY
     interp: Interp;
+    /**
+     * true = blend the rotation straight from this key's value to the next key's value (it can go the long way
+     * round). Default (missing / false) = the short way round. Use it for limbs that must swing through a
+     * range of motion instead of taking the shortest path.
+     */
+    direct?: boolean;
 };
 
 /** keys per bone id, always sorted by frame, at most one key per frame */
@@ -70,6 +76,7 @@ type ClipKey = {
     x: number;
     y: number;
     interp: Interp;
+    direct?: boolean;
 };
 export type Clip = { keys: ClipKey[]; span: number };
 
@@ -184,7 +191,7 @@ export function sample(
     let t = (f - a.frame) / (b.frame - a.frame);
     if (a.interp === "smooth") t = t * t * (3 - 2 * t);
     return {
-        rot: lerpAngle(a.rot, b.rot, t),
+        rot: a.direct ? a.rot + (b.rot - a.rot) * t : lerpAngle(a.rot, b.rot, t),
         x: a.x + (b.x - a.x) * t,
         y: a.y + (b.y - a.y) * t,
     };
@@ -546,6 +553,7 @@ class Animation {
                 x: b.poseX,
                 y: b.poseY,
                 interp,
+                ...(same?.direct ? { direct: true } : {}),
             });
             ids.push(keyId(b.id, frame));
         }
@@ -568,6 +576,7 @@ class Animation {
             x: s.x,
             y: s.y,
             interp: old.find((k) => k.frame === f)?.interp ?? "linear",
+            ...(old.find((k) => k.frame === f)?.direct ? { direct: true } : {}),
         });
         this.commit(tracks, [keyId(boneId, f)]);
     }
@@ -672,6 +681,7 @@ class Animation {
                     x: k.x,
                     y: k.y,
                     interp: k.interp,
+                    ...(k.direct ? { direct: true } : {}),
                 });
             }
             if (!out.length) return false;
@@ -759,6 +769,7 @@ class Animation {
                 x,
                 y,
                 interp: c.interp,
+                ...(c.direct ? { direct: true } : {}),
             });
             ids.push(keyId(target.id, frame));
         }
@@ -791,6 +802,22 @@ class Animation {
             tracks[bid] = st.tracks[bid].map((k) =>
                 sel.has(keyId(bid, k.frame)) ? { ...k, interp } : { ...k },
             );
+        }
+        this.commit(tracks, st.selected);
+    }
+
+    /** selected keys: rotate straight to the next key's value (true) or the short way round (false) */
+    setDirect(direct: boolean) {
+        const st = useAnimationStore.getState();
+        if (!st.selected.length) return;
+        const sel = new Set(st.selected);
+        const tracks: Tracks = {};
+        for (const bid of Object.keys(st.tracks)) {
+            tracks[bid] = st.tracks[bid].map((k) => {
+                if (!sel.has(keyId(bid, k.frame))) return { ...k };
+                const { direct: _old, ...rest } = k;
+                return direct ? { ...rest, direct: true } : rest;
+            });
         }
         this.commit(tracks, st.selected);
     }

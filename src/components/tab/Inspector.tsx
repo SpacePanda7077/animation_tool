@@ -754,6 +754,7 @@ function Layers() {
         active: boolean,
         onClick: () => void,
         onDelete?: () => void,
+        eye?: { hidden: boolean; toggle: () => void },
     ) => (
         <div
             key={key}
@@ -766,6 +767,18 @@ function Layers() {
         >
             <span className="text-[#878080]">{icon}</span>
             <span className="flex-1 truncate">{label}</span>
+            {eye && (
+                <button
+                    title={eye.hidden ? "Show in the editor" : "Hide in the editor"}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        eye.toggle();
+                    }}
+                    className={eye.hidden ? "opacity-40 hover:opacity-100" : "opacity-80 hover:opacity-100"}
+                >
+                    {eye.hidden ? "🚫" : "👁"}
+                </button>
+            )}
             {onDelete && (
                 <button
                     title="Delete this IK"
@@ -811,6 +824,11 @@ function Layers() {
                         1,
                         selectedIK?.ik === c && selectedIK.part === "target",
                         () => c.select("target"),
+                        undefined,
+                        {
+                            hidden: c.targetHidden,
+                            toggle: () => c.setTargetHidden(!c.targetHidden),
+                        },
                     )}
                     {ikRow(
                         c.id + "p",
@@ -819,6 +837,11 @@ function Layers() {
                         1,
                         selectedIK?.ik === c && selectedIK.part === "pole",
                         () => c.select("pole"),
+                        undefined,
+                        {
+                            hidden: c.poleHidden,
+                            toggle: () => c.setPoleHidden(!c.poleHidden),
+                        },
                     )}
                 </div>
             ))}
@@ -874,6 +897,17 @@ function Properties() {
                         <Info label="Upper bone" value={ik.boneA.name} />
                         <Info label="Lower bone" value={ik.boneB.name} />
                     </Group>
+                    <label className="flex items-center gap-2 text-xs text-white select-none">
+                        <input
+                            type="checkbox"
+                            checked={ik.targetHidden && ik.poleHidden}
+                            onChange={(e) => {
+                                ik.setTargetHidden(e.target.checked);
+                                ik.setPoleHidden(e.target.checked);
+                            }}
+                        />
+                        Hide target and pole in the editor
+                    </label>
                     <Group label="Objects (names used in your game)">
                         <Info label="Target" value={ik.targetName} />
                         <Info label="Pole" value={ik.poleName} />
@@ -919,6 +953,40 @@ function Properties() {
                     />
                 </Group>
                 <Info label="Belongs to" value={ik.name} />
+                <label className="flex items-center gap-2 text-xs text-white select-none">
+                    <input
+                        type="checkbox"
+                        checked={
+                            isTarget ? ik.targetHidden : ik.poleHidden
+                        }
+                        onChange={(e) =>
+                            isTarget
+                                ? ik.setTargetHidden(e.target.checked)
+                                : ik.setPoleHidden(e.target.checked)
+                        }
+                    />
+                    Hide in the editor (the IK keeps working)
+                </label>
+                {!isTarget && (
+                    <>
+                        <label className="flex items-center gap-2 text-xs text-white select-none">
+                            <input
+                                type="checkbox"
+                                checked={ik.poleParented}
+                                onChange={(e) =>
+                                    ik.setPoleParented(e.target.checked)
+                                }
+                            />
+                            Parent to target (keep offset)
+                        </label>
+                        {ik.poleParented && (
+                            <Info
+                                label="Offset from target"
+                                value={`${Math.round(ik.poleOffX)}, ${Math.round(ik.poleOffY)}`}
+                            />
+                        )}
+                    </>
+                )}
                 <div className="text-[11px] text-[#878080]">
                     {posing
                         ? isTarget

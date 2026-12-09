@@ -36,7 +36,9 @@ export function sampleKeys(
     let t = (frame - a.frame) / (b.frame - a.frame);
     if (a.interp === "smooth") t = t * t * (3 - 2 * t);
     return {
-        rotation: lerpAngle(a.rotation, b.rotation, t),
+        rotation: a.direct
+            ? a.rotation + (b.rotation - a.rotation) * t
+            : lerpAngle(a.rotation, b.rotation, t),
         x: a.x + (b.x - a.x) * t,
         y: a.y + (b.y - a.y) * t,
     };

@@ -101,6 +101,9 @@ export type ExportKey = {
     y: number;
     /** how the value moves from this key to the next one */
     interp: ExportInterp;
+    /** true = the rotation goes straight from this key's value to the next key's value (no shortest-path wrap).
+     *  Missing = the short way round (the exporter already made the values continuous, so linear blending works). */
+    direct?: boolean;
 };
 
 export type ExportAnimation = {

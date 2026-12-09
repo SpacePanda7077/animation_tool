@@ -1,0 +1,539 @@
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index 93b1443..c358b5a 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -754,6 +754,7 @@ function Layers() {
+         active: boolean,
+         onClick: () => void,
+         onDelete?: () => void,
++        eye?: { hidden: boolean; toggle: () => void },
+     ) => (
+         <div
+             key={key}
+@@ -766,6 +767,18 @@ function Layers() {
+         >
+             <span className="text-[#878080]">{icon}</span>
+             <span className="flex-1 truncate">{label}</span>
++            {eye && (
++                <button
++                    title={eye.hidden ? "Show in the editor" : "Hide in the editor"}
++                    onClick={(e) => {
++                        e.stopPropagation();
++                        eye.toggle();
++                    }}
++                    className={eye.hidden ? "opacity-40 hover:opacity-100" : "opacity-80 hover:opacity-100"}
++                >
++                    {eye.hidden ? "🚫" : "👁"}
++                </button>
++            )}
+             {onDelete && (
+                 <button
+                     title="Delete this IK"
+@@ -811,6 +824,11 @@ function Layers() {
+                         1,
+                         selectedIK?.ik === c && selectedIK.part === "target",
+                         () => c.select("target"),
++                        undefined,
++                        {
++                            hidden: c.targetHidden,
++                            toggle: () => c.setTargetHidden(!c.targetHidden),
++                        },
+                     )}
+                     {ikRow(
+                         c.id + "p",
+@@ -819,6 +837,11 @@ function Layers() {
+                         1,
+                         selectedIK?.ik === c && selectedIK.part === "pole",
+                         () => c.select("pole"),
++                        undefined,
++                        {
++                            hidden: c.poleHidden,
++                            toggle: () => c.setPoleHidden(!c.poleHidden),
++                        },
+                     )}
+                 </div>
+             ))}
+@@ -874,6 +897,17 @@ function Properties() {
+                         <Info label="Upper bone" value={ik.boneA.name} />
+                         <Info label="Lower bone" value={ik.boneB.name} />
+                     </Group>
++                    <label className="flex items-center gap-2 text-xs text-white select-none">
++                        <input
++                            type="checkbox"
++                            checked={ik.targetHidden && ik.poleHidden}
++                            onChange={(e) => {
++                                ik.setTargetHidden(e.target.checked);
++                                ik.setPoleHidden(e.target.checked);
++                            }}
++                        />
++                        Hide target and pole in the editor
++                    </label>
+                     <Group label="Objects (names used in your game)">
+                         <Info label="Target" value={ik.targetName} />
+                         <Info label="Pole" value={ik.poleName} />
+@@ -919,6 +953,40 @@ function Properties() {
+                     />
+                 </Group>
+                 <Info label="Belongs to" value={ik.name} />
++                <label className="flex items-center gap-2 text-xs text-white select-none">
++                    <input
++                        type="checkbox"
++                        checked={
++                            isTarget ? ik.targetHidden : ik.poleHidden
++                        }
++                        onChange={(e) =>
++                            isTarget
++                                ? ik.setTargetHidden(e.target.checked)
++                                : ik.setPoleHidden(e.target.checked)
++                        }
++                    />
++                    Hide in the editor (the IK keeps working)
++                </label>
++                {!isTarget && (
++                    <>
++                        <label className="flex items-center gap-2 text-xs text-white select-none">
++                            <input
++                                type="checkbox"
++                                checked={ik.poleParented}
++                                onChange={(e) =>
++                                    ik.setPoleParented(e.target.checked)
++                                }
++                            />
++                            Parent to target (keep offset)
++                        </label>
++                        {ik.poleParented && (
++                            <Info
++                                label="Offset from target"
++                                value={`${Math.round(ik.poleOffX)}, ${Math.round(ik.poleOffY)}`}
++                            />
++                        )}
++                    </>
++                )}
+                 <div className="text-[11px] text-[#878080]">
+                     {posing
+                         ? isTarget
+diff --git a/src/components/timelines/Timeline.tsx b/src/components/timelines/Timeline.tsx
+index 1cdb42a..79d8f08 100644
+--- a/src/components/timelines/Timeline.tsx
++++ b/src/components/timelines/Timeline.tsx
+@@ -154,6 +154,11 @@ export default function Timeline() {
+                 ?.interp) ||
+         "linear";
+ 
++    const selDirect = !!(
++        firstSel &&
++        tracks[firstSel.bone]?.find((k) => k.frame === firstSel.frame)?.direct
++    );
++
+     const frameAt = (clientX: number, el: HTMLElement) =>
+         Math.round((clientX - el.getBoundingClientRect().left - PAD) / ppf);
+ 
+@@ -369,6 +374,19 @@ export default function Timeline() {
+                         <option value="smooth">Smooth</option>
+                         <option value="step">Step</option>
+                     </select>
++                    <select
++                        title="How the rotation of the selected keys reaches the next key. Short = the shortest way round. Direct = straight from this key's angle to the next key's angle (use it when a limb must swing the long way, e.g. an elbow through its range)."
++                        disabled={!posing || selected.length === 0}
++                        value={selDirect ? "direct" : "short"}
++                        onChange={(e) =>
++                            animation.setDirect(e.target.value === "direct")
++                        }
++                        onKeyDown={(e) => e.stopPropagation()}
++                        className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-1 border border-[#5a5555] disabled:opacity-40"
++                    >
++                        <option value="short">Rot: short way</option>
++                        <option value="direct">Rot: direct</option>
++                    </select>
+ 
+                     <span className="w-px h-5 bg-[#5a5555]" />
+ 
+diff --git a/src/export/export-animation.ts b/src/export/export-animation.ts
+index c408803..f5143a0 100644
+--- a/src/export/export-animation.ts
++++ b/src/export/export-animation.ts
+@@ -101,13 +101,16 @@ function buildOneAnimation(
+                 x: k.x,
+                 y: k.y,
+                 interp: k.interp,
++                ...(k.direct ? { direct: true } : {}),
+             }));
+         }
+         // make the rotations continuous (each key within half a turn of the one before), so a game that
+         // blends them with plain linear interpolation gets the same short-way-round motion as the editor
++        // (a key whose PREVIOUS key is "direct" keeps its own value: that segment must not be re-wrapped)
+         let prev: number | null = null;
++        let prevDirect = false;
+         for (const k of out) {
+-            if (prev !== null) {
++            if (prev !== null && !prevDirect) {
+                 const TAU = Math.PI * 2;
+                 let d = (k.rotation - prev) % TAU;
+                 if (d > Math.PI) d -= TAU;
+@@ -115,6 +118,7 @@ function buildOneAnimation(
+                 k.rotation = prev + d;
+             }
+             prev = k.rotation;
++            prevDirect = !!k.direct;
+         }
+         animBones[boneNames.get(bone)!] = out;
+         keyCount += out.length;
+diff --git a/src/export/format.ts b/src/export/format.ts
+index bfed56d..ea10b94 100644
+--- a/src/export/format.ts
++++ b/src/export/format.ts
+@@ -101,6 +101,9 @@ export type ExportKey = {
+     y: number;
+     /** how the value moves from this key to the next one */
+     interp: ExportInterp;
++    /** true = the rotation goes straight from this key's value to the next key's value (no shortest-path wrap).
++     *  Missing = the short way round (the exporter already made the values continuous, so linear blending works). */
++    direct?: boolean;
+ };
+ 
+ export type ExportAnimation = {
+diff --git a/src/export/runtime.ts b/src/export/runtime.ts
+index 7a89330..f050e8e 100644
+--- a/src/export/runtime.ts
++++ b/src/export/runtime.ts
+@@ -36,7 +36,9 @@ export function sampleKeys(
+     let t = (frame - a.frame) / (b.frame - a.frame);
+     if (a.interp === "smooth") t = t * t * (3 - 2 * t);
+     return {
+-        rotation: lerpAngle(a.rotation, b.rotation, t),
++        rotation: a.direct
++            ? a.rotation + (b.rotation - a.rotation) * t
++            : lerpAngle(a.rotation, b.rotation, t),
+         x: a.x + (b.x - a.x) * t,
+         y: a.y + (b.y - a.y) * t,
+     };
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 3e90fc6..1f17213 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -15,6 +15,12 @@ export type Key = {
+     x: number; // bone.poseX
+     y: number; // bone.poseY
+     interp: Interp;
++    /**
++     * true = blend the rotation straight from this key's value to the next key's value (it can go the long way
++     * round). Default (missing / false) = the short way round. Use it for limbs that must swing through a
++     * range of motion instead of taking the shortest path.
++     */
++    direct?: boolean;
+ };
+ 
+ /** keys per bone id, always sorted by frame, at most one key per frame */
+@@ -70,6 +76,7 @@ type ClipKey = {
+     x: number;
+     y: number;
+     interp: Interp;
++    direct?: boolean;
+ };
+ export type Clip = { keys: ClipKey[]; span: number };
+ 
+@@ -184,7 +191,7 @@ export function sample(
+     let t = (f - a.frame) / (b.frame - a.frame);
+     if (a.interp === "smooth") t = t * t * (3 - 2 * t);
+     return {
+-        rot: lerpAngle(a.rot, b.rot, t),
++        rot: a.direct ? a.rot + (b.rot - a.rot) * t : lerpAngle(a.rot, b.rot, t),
+         x: a.x + (b.x - a.x) * t,
+         y: a.y + (b.y - a.y) * t,
+     };
+@@ -546,6 +553,7 @@ class Animation {
+                 x: b.poseX,
+                 y: b.poseY,
+                 interp,
++                ...(same?.direct ? { direct: true } : {}),
+             });
+             ids.push(keyId(b.id, frame));
+         }
+@@ -568,6 +576,7 @@ class Animation {
+             x: s.x,
+             y: s.y,
+             interp: old.find((k) => k.frame === f)?.interp ?? "linear",
++            ...(old.find((k) => k.frame === f)?.direct ? { direct: true } : {}),
+         });
+         this.commit(tracks, [keyId(boneId, f)]);
+     }
+@@ -672,6 +681,7 @@ class Animation {
+                     x: k.x,
+                     y: k.y,
+                     interp: k.interp,
++                    ...(k.direct ? { direct: true } : {}),
+                 });
+             }
+             if (!out.length) return false;
+@@ -759,6 +769,7 @@ class Animation {
+                 x,
+                 y,
+                 interp: c.interp,
++                ...(c.direct ? { direct: true } : {}),
+             });
+             ids.push(keyId(target.id, frame));
+         }
+@@ -795,6 +806,22 @@ class Animation {
+         this.commit(tracks, st.selected);
+     }
+ 
++    /** selected keys: rotate straight to the next key's value (true) or the short way round (false) */
++    setDirect(direct: boolean) {
++        const st = useAnimationStore.getState();
++        if (!st.selected.length) return;
++        const sel = new Set(st.selected);
++        const tracks: Tracks = {};
++        for (const bid of Object.keys(st.tracks)) {
++            tracks[bid] = st.tracks[bid].map((k) => {
++                if (!sel.has(keyId(bid, k.frame))) return { ...k };
++                const { direct: _old, ...rest } = k;
++                return direct ? { ...rest, direct: true } : rest;
++            });
++        }
++        this.commit(tracks, st.selected);
++    }
++
+     /** jump to the next (1) / previous (-1) key of the selected bones (of all bones when none is selected) */
+     jumpKey(dir: 1 | -1) {
+         const st = useAnimationStore.getState();
+diff --git a/src/game/game-components/ik.ts b/src/game/game-components/ik.ts
+index b2bff38..a6eaad6 100644
+--- a/src/game/game-components/ik.ts
++++ b/src/game/game-components/ik.ts
+@@ -13,6 +13,8 @@ import { history } from "./history";
+  *   always sits on the same side of the root -> target line as the pole.
+  * - Bones under an active IK cannot be rotated/moved manually in pose mode;
+  *   only the handles drive them.
++ * - The pole can be PARENTED to the target: it then keeps its offset from the target and travels with it
++ *   (dragging the pole while parented just changes the offset). Target and pole can each be hidden.
+  * - A new IK keeps the chain exactly as it is and puts the pole on the side
+  *   the chain currently bends to.
+  */
+@@ -29,6 +31,13 @@ export type IKState = {
+     poleX: number;
+     poleY: number;
+     enabled: boolean;
++    /** pole follows the target, keeping poleOffX / poleOffY (older files: missing = not parented) */
++    poleParented?: boolean;
++    poleOffX?: number;
++    poleOffY?: number;
++    /** handle hidden in the editor (older files: missing = visible) */
++    targetHidden?: boolean;
++    poleHidden?: boolean;
+ };
+ 
+ let nextId = 1;
+@@ -94,6 +103,15 @@ export class IKConstraint {
+     poleX = 0;
+     poleY = 0;
+ 
++    /** true = the pole is a child of the target: pole = target + (poleOffX, poleOffY) */
++    poleParented = false;
++    poleOffX = 0;
++    poleOffY = 0;
++
++    /** hide the handle (and its guide line) in the editor; the IK keeps working */
++    targetHidden = false;
++    poleHidden = false;
++
+     private scene: Scene;
+     private targetHandle: GameObjects.Arc;
+     private poleHandle: GameObjects.Arc;
+@@ -148,6 +166,7 @@ export class IKConstraint {
+             if (Bone.mode !== "pose" || !this.enabled) return;
+             this.targetX = p.worldX;
+             this.targetY = p.worldY;
++            this.followTarget();
+             this.solve();
+             this.draw();
+         });
+@@ -162,6 +181,7 @@ export class IKConstraint {
+             if (Bone.mode !== "pose" || !this.enabled) return;
+             this.poleX = p.worldX;
+             this.poleY = p.worldY;
++            this.captureOffset();
+             this.solve();
+             this.draw();
+         });
+@@ -209,6 +229,7 @@ export class IKConstraint {
+     setTargetPos(x: number, y: number) {
+         this.targetX = x;
+         this.targetY = y;
++        this.followTarget();
+         this.solve();
+         this.draw();
+         useObjectsStore.getState().bump();
+@@ -216,11 +237,54 @@ export class IKConstraint {
+     setPolePos(x: number, y: number) {
+         this.poleX = x;
+         this.poleY = y;
++        this.captureOffset();
+         this.solve();
+         this.draw();
+         useObjectsStore.getState().bump();
+     }
+ 
++    // ---------- pole parenting / visibility ----------
++
++    /** while parented, the pole sits at target + offset (call after the target moved) */
++    private followTarget() {
++        if (!this.poleParented) return;
++        this.poleX = this.targetX + this.poleOffX;
++        this.poleY = this.targetY + this.poleOffY;
++    }
++
++    /** remember where the pole is relative to the target (call after the pole moved by hand) */
++    private captureOffset() {
++        if (!this.poleParented) return;
++        this.poleOffX = this.poleX - this.targetX;
++        this.poleOffY = this.poleY - this.targetY;
++    }
++
++    /**
++     * Parent the pole to the target. The pole does not move: its current distance from the target becomes the
++     * offset it keeps from now on. Un-parenting leaves it where it is.
++     */
++    setPoleParented(on: boolean) {
++        if (this.poleParented === on) return;
++        this.poleParented = on;
++        if (on) {
++            this.poleOffX = this.poleX - this.targetX;
++            this.poleOffY = this.poleY - this.targetY;
++        }
++        this.draw();
++        useObjectsStore.getState().bump();
++    }
++
++    setTargetHidden(v: boolean) {
++        this.targetHidden = v;
++        this.draw();
++        useObjectsStore.getState().bump();
++    }
++    setPoleHidden(v: boolean) {
++        this.poleHidden = v;
++        this.draw();
++        useObjectsStore.getState().bump();
++    }
++
+     select(part: "ik" | "target" | "pole" = "ik") {
+         useObjectsStore.getState().setSelectedIK({ ik: this, part });
+         this.draw();
+@@ -265,6 +329,7 @@ export class IKConstraint {
+         if (this.destroyed || !this.enabled) return;
+         this.targetX = this.boneB.poll.x;
+         this.targetY = this.boneB.poll.y;
++        this.followTarget();
+         const knee = this.kneeCross();
+         if (Math.abs(knee) < 1) return; // straight chain: keep the pole where it is
+         const r = this.getChainRootWorld();
+@@ -275,6 +340,7 @@ export class IKConstraint {
+             const pole = this.defaultPole();
+             this.poleX = pole.x;
+             this.poleY = pole.y;
++            this.captureOffset();
+         }
+     }
+ 
+@@ -416,26 +482,46 @@ export class IKConstraint {
+         this.line.setAlpha(ghost ? 0.3 : 1);
+ 
+         const visible = Bone.mode === "pose" && this.enabled;
+-        this.targetHandle.setVisible(visible);
+-        this.poleHandle.setVisible(visible);
+-        this.line.setVisible(visible);
++        const showTarget = visible && !this.targetHidden;
++        const showPole = visible && !this.poleHidden;
++        this.targetHandle.setVisible(showTarget);
++        this.poleHandle.setVisible(showPole);
++        // a hidden handle can't be picked up either
++        if (this.targetHandle.input)
++            this.targetHandle.input.enabled = showTarget && !ghost;
++        if (this.poleHandle.input)
++            this.poleHandle.input.enabled = showPole && !ghost;
++        this.line.setVisible(showTarget || showPole);
+ 
+         this.line.clear();
+-        if (!visible) return;
++        if (!showTarget && !showPole) return;
+ 
+         // Pole guide line (knee / elbow → pole): the joint bends toward this
+-        this.line.lineStyle(1, 0x9c27b0, 0.6);
+-        this.line.beginPath();
+-        this.line.moveTo(this.boneA.poll.x, this.boneA.poll.y);
+-        this.line.lineTo(this.poleX, this.poleY);
+-        this.line.strokePath();
++        if (showPole) {
++            this.line.lineStyle(1, 0x9c27b0, 0.6);
++            this.line.beginPath();
++            this.line.moveTo(this.boneA.poll.x, this.boneA.poll.y);
++            this.line.lineTo(this.poleX, this.poleY);
++            this.line.strokePath();
++        }
+ 
+         // Target guide (tip → target)
+-        this.line.lineStyle(1, 0x4caf50, 0.4);
+-        this.line.beginPath();
+-        this.line.moveTo(this.boneB.poll.x, this.boneB.poll.y);
+-        this.line.lineTo(this.targetX, this.targetY);
+-        this.line.strokePath();
++        if (showTarget) {
++            this.line.lineStyle(1, 0x4caf50, 0.4);
++            this.line.beginPath();
++            this.line.moveTo(this.boneB.poll.x, this.boneB.poll.y);
++            this.line.lineTo(this.targetX, this.targetY);
++            this.line.strokePath();
++        }
++
++        // parent link (target → pole): shows the pole travels with the target
++        if (this.poleParented && showTarget && showPole) {
++            this.line.lineStyle(1, 0xffffff, 0.25);
++            this.line.beginPath();
++            this.line.moveTo(this.targetX, this.targetY);
++            this.line.lineTo(this.poleX, this.poleY);
++            this.line.strokePath();
++        }
+     }
+ 
+     /**
+@@ -478,6 +564,11 @@ export class IKConstraint {
+             poleX: this.poleX,
+             poleY: this.poleY,
+             enabled: this.enabled,
++            poleParented: this.poleParented,
++            poleOffX: this.poleOffX,
++            poleOffY: this.poleOffY,
++            targetHidden: this.targetHidden,
++            poleHidden: this.poleHidden,
+         };
+     }
+ 
+@@ -515,11 +606,13 @@ export class IKConstraint {
+             if (c.destroyed || !c.enabled) continue;
+             c.targetX = c.boneB.poll.x;
+             c.targetY = c.boneB.poll.y;
++            c.followTarget();
+             // a straight chain has no bend side: leave the pole, it decides which way the joint will bend
+             if (Math.abs(c.kneeCross()) >= 1) {
+                 const pole = c.defaultPole();
+                 c.poleX = pole.x;
+                 c.poleY = pole.y;
++                c.captureOffset();
+             }
+             c.draw();
+         }
+diff --git a/src/game/game-components/project.ts b/src/game/game-components/project.ts
+index 7e1ee9b..e574ce1 100644
+--- a/src/game/game-components/project.ts
++++ b/src/game/game-components/project.ts
+@@ -411,6 +411,11 @@ export async function applyProject(
+             c.poleX = ik.poleX;
+             c.poleY = ik.poleY;
+             c.enabled = ik.enabled;
++            c.poleParented = !!ik.poleParented;
++            c.poleOffX = ik.poleOffX ?? ik.poleX - ik.targetX;
++            c.poleOffY = ik.poleOffY ?? ik.poleY - ik.targetY;
++            c.targetHidden = !!ik.targetHidden;
++            c.poleHidden = !!ik.poleHidden;
+             if (doc.mode === "pose") c.solve();
+             c.draw();
+         }

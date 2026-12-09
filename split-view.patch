@@ -20,49 +20,67 @@ index 9823a9d..9b54d56 100644
              </div>
 diff --git a/src/components/preview/PreviewPanel.tsx b/src/components/preview/PreviewPanel.tsx
 new file mode 100644
-index 0000000..de0cd39
+index 0000000..1cd1d71
 --- /dev/null
 +++ b/src/components/preview/PreviewPanel.tsx
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,318 @@
 +import { useEffect, useRef, useState } from "react";
 +import { EventBus } from "../../game/EventBus";
 +import { useObjectsStore } from "../../store/object-store";
 +import { useViewStore } from "../../store/view-store";
++import { animation } from "../../game/game-components/animation";
 +import {
-+    animation,
-+    sample,
-+    useAnimationStore,
-+} from "../../game/game-components/animation";
-+import { drawPreview, previewScene } from "../../game/game-components/preview";
-+import type { Bone } from "../../game/game-components/objects/objetcs/Bone";
++    drawPreview,
++    pickBone,
++    poseOffsetFor,
++    previewScene,
++    type PreviewBone,
++} from "../../game/game-components/preview";
++import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 +import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 +
 +/**
-+ * The right half of the split view: the pose, live, while you edit on the left.
-+ * In pose mode it follows the timeline. In setup mode (no timeline) it has its own play button and slider.
++ * The right half of the split view: POSE. The editor on the left is always in setup while this is open.
++ * Drag a bone here to pose it; the timeline below animates this side (I keys the selected bones).
++ * Pose values don't show in setup, so posing here never disturbs what you edit on the left.
 + */
 +export default function PreviewPanel() {
 +    const split = useViewStore((s) => s.split);
 +    return split ? <Preview /> : null;
 +}
 +
++type Drag =
++    | { kind: "pan" }
++    | { kind: "rotate"; bone: Bone; last: number }
++    | { kind: "move"; bone: Bone; dx: number; dy: number };
++
++const readPose = (b: Bone) => ({ rot: b.poseRel, x: b.poseX, y: b.poseY });
++
 +function Preview() {
 +    const mode = useObjectsStore((s) => s.mode);
-+    const posing = mode === "pose";
-+    const { end, fps, loop, playing, frame, tracks, currentName, animations } =
-+        useAnimationStore();
 +    const panel = useRef<HTMLDivElement>(null);
 +    const canvas = useRef<HTMLCanvasElement>(null);
-+    /** setup mode: the preview's own playhead */
-+    const [own, setOwn] = useState({ frame: 0, playing: false });
-+    const ownRef = useRef(own);
-+    ownRef.current = own;
 +    const [showBones, setShowBones] = useState(true);
 +    const bonesRef = useRef(showBones);
 +    bonesRef.current = showBones;
 +    /** zoom and pan on top of "fit everything" */
 +    const view = useRef({ zoom: 1, x: 0, y: 0 });
 +    const fit = useRef<{ x: number; y: number; scale: number } | null>(null);
++    /** what was drawn last, to find bones under the mouse */
++    const drawn = useRef<Map<Bone, PreviewBone>>(new Map());
++    const drag = useRef<Drag | null>(null);
++
++    // the left side stays in setup (undo can bring pose mode back)
++    useEffect(() => {
++        if (mode === "pose") useObjectsStore.getState().setMode("setup");
++    }, [mode]);
++
++    // take the pose of the playhead when opening, stop playing when closing
++    useEffect(() => {
++        useObjectsStore.getState().setMode("setup");
++        animation.apply();
++        return () => animation.stop();
++    }, []);
 +
 +    // the editor slides left, so what you were looking at is not hidden under the preview
 +    useEffect(() => {
@@ -72,28 +90,6 @@ index 0000000..de0cd39
 +            EventBus.emit("split-shift", -width / 2);
 +        };
 +    }, []);
-+
-+    // setup mode playback
-+    useEffect(() => {
-+        if (posing || !own.playing) return;
-+        let raf = 0;
-+        let last = performance.now();
-+        const tick = (now: number) => {
-+            const step = ((now - last) / 1000) * fps;
-+            last = now;
-+            setOwn((o) => {
-+                let f = o.frame + step;
-+                if (f >= end) {
-+                    if (!loop) return { frame: end, playing: false };
-+                    f = end > 0 ? f % end : 0;
-+                }
-+                return { ...o, frame: f };
-+            });
-+            raf = requestAnimationFrame(tick);
-+        };
-+        raf = requestAnimationFrame(tick);
-+        return () => cancelAnimationFrame(raf);
-+    }, [posing, own.playing, fps, end, loop]);
 +
 +    // draw every frame: anything in the editor may have changed
 +    useEffect(() => {
@@ -113,17 +109,8 @@ index 0000000..de0cd39
 +            }
 +
 +            const objects = useObjectsStore.getState().objects;
-+            const inPose = useObjectsStore.getState().mode === "pose";
-+            const anim = useAnimationStore.getState();
-+            const pose = (b: Bone) => {
-+                // pose mode: the bones already hold what you see. setup: read the keys at the preview's frame
-+                const key =
-+                    !inPose && anim.tracks[b.id]
-+                        ? sample(anim.tracks[b.id], ownRef.current.frame)
-+                        : null;
-+                return key ?? { rot: b.poseRel, x: b.poseX, y: b.poseY };
-+            };
-+            const scene = previewScene(objects, pose);
++            const scene = previewScene(objects, readPose);
++            drawn.current = scene.posed;
 +
 +            if (!fit.current) {
 +                const xs: number[] = [];
@@ -182,16 +169,19 @@ index 0000000..de0cd39
 +            );
 +            if (bonesRef.current) {
 +                ctx.lineCap = "round";
-+                for (const b of scene.bones) {
-+                    ctx.strokeStyle = "rgba(255,255,255,0.55)";
-+                    ctx.lineWidth = 3 / scale;
++                for (const [bone, b] of scene.posed) {
++                    if (bone.hidden) continue;
++                    ctx.strokeStyle = Bone.selection.has(bone)
++                        ? "#ffd54f"
++                        : "rgba(255,255,255,0.65)";
++                    ctx.lineWidth = 4 / scale;
 +                    ctx.beginPath();
 +                    ctx.moveTo(b.x, b.y);
 +                    ctx.lineTo(b.tipX, b.tipY);
 +                    ctx.stroke();
 +                    ctx.fillStyle = "#fff000";
 +                    ctx.beginPath();
-+                    ctx.arc(b.x, b.y, 2.5 / scale, 0, Math.PI * 2);
++                    ctx.arc(b.x, b.y, 3.5 / scale, 0, Math.PI * 2);
 +                    ctx.fill();
 +                }
 +            }
@@ -222,19 +212,83 @@ index 0000000..de0cd39
 +        return () => el.removeEventListener("wheel", wheel);
 +    }, []);
 +
-+    const pan = (e: React.PointerEvent<HTMLCanvasElement>) => {
-+        e.currentTarget.setPointerCapture(e.pointerId);
-+        e.preventDefault();
-+    };
-+    const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
-+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-+        view.current.x += e.movementX;
-+        view.current.y += e.movementY;
++    /** a mouse position in the pose view's world, and the size of one screen pixel there */
++    const toWorld = (e: React.PointerEvent<HTMLCanvasElement>) => {
++        const box = e.currentTarget.getBoundingClientRect();
++        const f = fit.current ?? { x: 0, y: 0, scale: 1 };
++        const v = view.current;
++        const scale = f.scale * v.zoom;
++        return {
++            x: (e.clientX - box.left - box.width / 2 - v.x) / scale + f.x,
++            y: (e.clientY - box.top - box.height / 2 - v.y) / scale + f.y,
++            pixel: 1 / scale,
++        };
 +    };
 +
-+    const isPlaying = posing ? playing : own.playing;
-+    const shown = Math.round(posing ? frame : own.frame);
-+    const nothing = Object.keys(tracks).length === 0;
++    const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
++        e.preventDefault();
++        e.currentTarget.setPointerCapture(e.pointerId);
++        (document.activeElement as HTMLElement | null)?.blur();
++        const m = toWorld(e);
++        const hit =
++            e.button === 0 && bonesRef.current
++                ? pickBone(drawn.current, m, 9 * m.pixel)
++                : null;
++        if (!hit) {
++            drag.current = { kind: "pan" };
++            return;
++        }
++        animation.stop();
++        const { bone } = hit;
++        if (e.shiftKey || !Bone.selection.has(bone))
++            Bone.click(bone, e.shiftKey);
++        else Bone.setSelection([...Bone.selection], bone);
++        const at = drawn.current.get(bone)!;
++        // grab the pivot to move (a bone glued to its parent's tip only turns), anywhere else to rotate
++        drag.current =
++            hit.pivot && !(bone.parent && bone.connected)
++                ? { kind: "move", bone, dx: at.x - m.x, dy: at.y - m.y }
++                : {
++                      kind: "rotate",
++                      bone,
++                      last: Math.atan2(m.y - at.y, m.x - at.x),
++                  };
++    };
++
++    const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
++        const d = drag.current;
++        if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
++        if (d.kind === "pan") {
++            view.current.x += e.movementX;
++            view.current.y += e.movementY;
++            return;
++        }
++        const m = toWorld(e);
++        const at = drawn.current.get(d.bone);
++        if (!at) return;
++        if (d.kind === "rotate") {
++            const angle = Math.atan2(m.y - at.y, m.x - at.x);
++            // the short way round
++            d.bone.poseRel += Math.atan2(
++                Math.sin(angle - d.last),
++                Math.cos(angle - d.last),
++            );
++            d.last = angle;
++        } else {
++            const to = poseOffsetFor(d.bone, drawn.current, {
++                x: m.x + d.dx,
++                y: m.y + d.dy,
++            });
++            d.bone.poseX = to.x;
++            d.bone.poseY = to.y;
++        }
++        d.bone.layout(); // tells the editor something changed (undo, inspector)
++        drawn.current = previewScene(
++            useObjectsStore.getState().objects,
++            readPose,
++        ).posed;
++    };
++
 +    const button =
 +        "text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1";
 +
@@ -245,11 +299,11 @@ index 0000000..de0cd39
 +            style={{
 +                right: "calc(20vw + 0.5rem)",
 +                width: "calc((80vw - 9.5rem) / 2)",
-+                bottom: posing ? 266 : 8,
++                bottom: 266, // above the timeline
 +            }}
 +        >
 +            <div className="flex items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-xs text-white">
-+                <span className="font-semibold flex-1">Pose preview</span>
++                <span className="font-semibold flex-1">POSE</span>
 +                <label className="flex items-center gap-1 text-[#b5b0b0]">
 +                    <input
 +                        type="checkbox"
@@ -276,59 +330,15 @@ index 0000000..de0cd39
 +            </div>
 +            <canvas
 +                ref={canvas}
-+                className="flex-1 min-h-0 w-full cursor-grab touch-none"
-+                onPointerDown={pan}
++                className="flex-1 min-h-0 w-full cursor-crosshair touch-none"
++                onPointerDown={down}
 +                onPointerMove={move}
++                onPointerUp={() => (drag.current = null)}
 +            />
-+            <div className="flex items-center gap-2 px-2 py-1.5 border-t border-[#5a5555] text-xs text-white">
-+                <button
-+                    className={button}
-+                    onClick={() => {
-+                        if (posing) animation.toggle();
-+                        else
-+                            setOwn((o) => ({
-+                                frame: o.frame >= end ? 0 : o.frame,
-+                                playing: !o.playing,
-+                            }));
-+                    }}
-+                >
-+                    {isPlaying ? "⏸" : "▶"}
-+                </button>
-+                <select
-+                    value={currentName}
-+                    onChange={(e) => animation.switchTo(e.target.value)}
-+                    onKeyDown={(e) => e.stopPropagation()}
-+                    className="bg-[#1f1d1d] rounded px-1 py-1 border border-[#5a5555] max-w-[110px]"
-+                >
-+                    {Object.keys(animations).map((n) => (
-+                        <option key={n} value={n}>
-+                            {n}
-+                        </option>
-+                    ))}
-+                </select>
-+                <input
-+                    type="range"
-+                    min={0}
-+                    max={end}
-+                    value={shown}
-+                    onKeyDown={(e) => e.stopPropagation()}
-+                    onChange={(e) => {
-+                        const f = Number(e.target.value);
-+                        if (posing) {
-+                            animation.stop();
-+                            animation.setFrame(f);
-+                        } else setOwn({ frame: f, playing: false });
-+                    }}
-+                    className="flex-1 min-w-0"
-+                />
-+                <span className="w-8 text-right text-[#b5b0b0]">{shown}</span>
++            <div className="px-2 py-1 border-t border-[#5a5555] text-[11px] text-[#878080]">
++                Drag a bone to rotate it, a root's yellow dot to move it. I keys
++                the selected bones. Drag empty space to pan, wheel to zoom.
 +            </div>
-+            {nothing && (
-+                <div className="px-2 pb-1 text-[11px] text-[#878080]">
-+                    No keys in this animation yet: this shows the last pose you
-+                    made in pose mode.
-+                </div>
-+            )}
 +        </div>
 +    );
 +}
@@ -760,7 +770,7 @@ index 026b2d8..93b1443 100644
                      Bind to bendy bone
                  </button>
 diff --git a/src/components/tab/Tab.tsx b/src/components/tab/Tab.tsx
-index aaae191..747be5a 100644
+index aaae191..a560c8b 100644
 --- a/src/components/tab/Tab.tsx
 +++ b/src/components/tab/Tab.tsx
 @@ -7,6 +7,8 @@ import {
@@ -781,7 +791,20 @@ index aaae191..747be5a 100644
      useEffect(() => {
          EventBus.on("ghost-changed", setGhost);
          return () => {
-@@ -81,10 +85,22 @@ export default function Tab() {
+@@ -57,7 +61,11 @@ export default function Tab() {
+ 
+     const modeButton = (m: "setup" | "pose", label: string) => (
+         <button
+-            onClick={() => setMode(m)}
++            onClick={() => {
++                // the split view's left side is setup; asking for full pose mode closes it
++                if (m === "pose" && split) useViewStore.getState().toggleSplit();
++                setMode(m);
++            }}
+             className={[
+                 "px-2 py-1 rounded text-sm cursor-pointer",
+                 mode === m
+@@ -81,10 +89,22 @@ export default function Tab() {
      return (
          <>
              <div className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center ">
@@ -791,7 +814,7 @@ index aaae191..747be5a 100644
                          {modeButton("setup", "Setup")}
                          {modeButton("pose", "Pose")}
 +                        <button
-+                            title="Split view: edit on one side, watch the pose on the other"
++                            title="Split view: setup on the left, pose on the right"
 +                            onClick={() => useViewStore.getState().toggleSplit()}
 +                            className={[
 +                                "px-2 py-1 rounded text-sm cursor-pointer",
@@ -805,10 +828,11 @@ index aaae191..747be5a 100644
                      </div>
                      <div className="flex flex-col gap-1">
                          <button
-@@ -178,6 +194,25 @@ export default function Tab() {
+@@ -178,7 +198,26 @@ export default function Tab() {
                      >
                          duplicate
                      </button>
+-                    {!setup && (
 +                    {/* in setup there is no timeline, so its two setup tools live here */}
 +                    {setup && (
 +                        <>
@@ -828,10 +852,11 @@ index aaae191..747be5a 100644
 +                            </button>
 +                        </>
 +                    )}
-                     {!setup && (
++                    {(!setup || split) && (
                          <button
                              onClick={resetPose}
-@@ -188,6 +223,7 @@ export default function Tab() {
+                             className="text-left cursor-pointer text-sm"
+@@ -188,6 +227,7 @@ export default function Tab() {
                      )}
                  </div>
              </div>
@@ -840,29 +865,48 @@ index aaae191..747be5a 100644
      );
  }
 diff --git a/src/components/timelines/Timeline.tsx b/src/components/timelines/Timeline.tsx
-index bdc2e7c..1cdb42a 100644
+index bdc2e7c..2b07d02 100644
 --- a/src/components/timelines/Timeline.tsx
 +++ b/src/components/timelines/Timeline.tsx
-@@ -121,7 +121,7 @@ export default function Timeline() {
+@@ -10,6 +10,7 @@ import {
+ } from "../../game/game-components/animation";
+ import { EventBus } from "../../game/EventBus";
+ import ExportDialog from "./ExportDialog";
++import { useViewStore } from "../../store/view-store";
+ 
+ const NAME_W = 150; // width of the bone names column
+ const PAD = 14; // space left / right of the frame range
+@@ -55,7 +56,9 @@ export default function Timeline() {
+     const [renameValue, setRenameValue] = useState("");
+ 
+     const animNames = Object.keys(animations);
+-    const posing = mode === "pose";
++    // pose mode, or the split view's pose side
++    const split = useViewStore((s) => s.split);
++    const posing = mode === "pose" || split;
+     const cur = Math.round(frame);
+     const scrollRef = useRef<HTMLDivElement>(null);
+     const rulerRef = useRef<HTMLDivElement>(null);
+@@ -121,7 +124,7 @@ export default function Timeline() {
          };
          el.addEventListener("wheel", onWheel, { passive: false });
          return () => el.removeEventListener("wheel", onWheel);
 -    }, [collapsed]);
-+    }, [collapsed, mode]);
++    }, [collapsed, mode, split]);
  
      // keep the playhead in view while playing
      useEffect(() => {
-@@ -164,6 +164,9 @@ export default function Timeline() {
+@@ -164,6 +167,9 @@ export default function Timeline() {
  
      const areaW = PAD * 2 + end * ppf;
  
-+    // animating happens in pose mode; in setup the space belongs to the canvas
++    // no pose view to animate: in plain setup the space belongs to the canvas
 +    if (!posing) return null;
 +
      return (
          <div
              className="absolute bottom-2 z-10"
-@@ -424,11 +427,6 @@ export default function Timeline() {
+@@ -424,11 +430,6 @@ export default function Timeline() {
                          <span className="text-xs text-[#ff8a65]">{notice}</span>
                      )}
  
@@ -874,6 +918,85 @@ index bdc2e7c..1cdb42a 100644
                  </div>
  
                  {/* ---------- tracks ---------- */}
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 3e90fc6..14d0c79 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -4,6 +4,11 @@ import { Bone } from "./objects/objetcs/Bone";
+ import type { ObjectBuilder } from "./objects/object-builder";
+ import { useObjectsStore } from "../../store/object-store";
+ import { history } from "./history";
++import { useViewStore } from "../../store/view-store";
++
++/** is there a pose view to animate? pose mode, or the split view's pose side next to the setup editor */
++const animating = () =>
++    useObjectsStore.getState().mode === "pose" || useViewStore.getState().split;
+ 
+ /** how the value moves from a key to the NEXT key */
+ export type Interp = "linear" | "smooth" | "step";
+@@ -209,7 +214,7 @@ class Animation {
+         if (e.ctrlKey || e.metaKey) {
+             const t = e.target as HTMLElement | null;
+             if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+-            if (useObjectsStore.getState().mode !== "pose") return;
++            if (!animating()) return;
+             if (e.code === "KeyC") {
+                 e.preventDefault();
+                 this.copyClip();
+@@ -219,7 +224,7 @@ class Animation {
+             }
+             return;
+         }
+-        if (useObjectsStore.getState().mode !== "pose") return;
++        if (!animating()) return;
+         const st = useAnimationStore.getState();
+         if (e.code === "KeyI") {
+             e.preventDefault();
+@@ -434,7 +439,7 @@ class Animation {
+ 
+     /** Set the pose of every animated bone from its keys at the playhead, then lay everything out. */
+     apply() {
+-        if (!this.builder || useObjectsStore.getState().mode !== "pose") return;
++        if (!this.builder || !animating()) return;
+         const { tracks, frame } = useAnimationStore.getState();
+         const registry = this.builder.registry;
+         // scrubbing / playing must not become undo steps
+@@ -461,7 +466,7 @@ class Animation {
+ 
+     play() {
+         const st = useAnimationStore.getState();
+-        if (st.playing || useObjectsStore.getState().mode !== "pose") return;
++        if (st.playing || !animating()) return;
+         const start = !st.loop && st.frame >= st.end ? 0 : st.frame;
+         useAnimationStore.setState({ playing: true, frame: start });
+         history.hold();
+@@ -529,7 +534,7 @@ class Animation {
+ 
+     /** I: key the pose of every selected bone on the current frame */
+     insertKeys() {
+-        if (useObjectsStore.getState().mode !== "pose") return;
++        if (!animating()) return;
+         const st = useAnimationStore.getState();
+         const frame = Math.round(st.frame);
+         const tracks = copyTracks(st.tracks);
+@@ -554,7 +559,7 @@ class Animation {
+ 
+     /** key one bone on any frame (double click in the timeline): keeps what the track already says there */
+     insertKeyAt(boneId: string, frame: number) {
+-        if (useObjectsStore.getState().mode !== "pose" || !this.builder) return;
++        if (!animating() || !this.builder) return;
+         const b = this.builder.registry.get(boneId);
+         if (!(b instanceof Bone) || !b.alive) return;
+         const st = useAnimationStore.getState();
+@@ -721,7 +726,7 @@ class Animation {
+ 
+     /** Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes flipped onto the opposite-side bones */
+     pasteClip(flip: boolean) {
+-        if (useObjectsStore.getState().mode !== "pose" || !this.builder) return;
++        if (!animating() || !this.builder) return;
+         const st = useAnimationStore.getState();
+         const clip = st.clip;
+         if (!clip) return;
 diff --git a/src/game/game-components/mesh-editor.ts b/src/game/game-components/mesh-editor.ts
 index 7505ca3..26d3282 100644
 --- a/src/game/game-components/mesh-editor.ts
@@ -1563,10 +1686,10 @@ index 6473203..bb9d0da 100644
      snapshot(): RectState {
 diff --git a/src/game/game-components/preview.ts b/src/game/game-components/preview.ts
 new file mode 100644
-index 0000000..0131398
+index 0000000..c39e962
 --- /dev/null
 +++ b/src/game/game-components/preview.ts
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,316 @@
 +/**
 + * The scene as pose mode shows it, worked out without touching the real objects, so the split view can show
 + * the pose while you keep editing in setup. Same maths as Bone.layout and Mesh's skinning.
@@ -1754,7 +1877,7 @@ index 0000000..0131398
 +        });
 +    }
 +
-+    return { parts, bones: [...posed.values()] };
++    return { parts, bones: [...posed.values()], posed };
 +}
 +
 +/** draw the parts on a 2D canvas (the context is already in world coordinates) */
@@ -1838,6 +1961,50 @@ index 0000000..0131398
 +            ctx.restore();
 +        }
 +    }
++}
++
++/** the bone under a point of the pose view (nearest within `reach`), and whether the point is on its pivot */
++export function pickBone(
++    posed: Map<Bone, PreviewBone>,
++    p: P,
++    reach: number,
++): { bone: Bone; pivot: boolean } | null {
++    let best: Bone | null = null;
++    let bestD = reach;
++    for (const [bone, q] of posed) {
++        if (bone.hidden) continue;
++        const dx = q.tipX - q.x;
++        const dy = q.tipY - q.y;
++        const t = Math.max(
++            0,
++            Math.min(1, ((p.x - q.x) * dx + (p.y - q.y) * dy) / (dx * dx + dy * dy || 1)),
++        );
++        const d = Math.hypot(p.x - q.x - dx * t, p.y - q.y - dy * t);
++        // <= : where two bones meet, the child (listed later) wins
++        if (d <= bestD) {
++            bestD = d;
++            best = bone;
++        }
++    }
++    if (!best) return null;
++    const q = posed.get(best)!;
++    return { bone: best, pivot: Math.hypot(p.x - q.x, p.y - q.y) <= reach };
++}
++
++/** the pose translation that puts a bone's pivot on `to` (the reverse of skeleton()) */
++export function poseOffsetFor(
++    bone: Bone,
++    posed: Map<Bone, PreviewBone>,
++    to: P,
++): P {
++    const parent = bone.parent ? posed.get(bone.parent) : undefined;
++    if (!parent) return { x: to.x - bone.baseX, y: to.y - bone.baseY };
++    const anchor = bone.connected ? { x: parent.tipX, y: parent.tipY } : parent;
++    const local = into({ ...parent, x: anchor.x, y: anchor.y }, to);
++    return {
++        x: local.x - (bone.connected ? 0 : bone.offX),
++        y: local.y - (bone.connected ? 0 : bone.offY),
++    };
 +}
 diff --git a/src/game/scenes/Game.ts b/src/game/scenes/Game.ts
 index 25cc73d..a038817 100644

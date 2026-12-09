@@ -411,6 +411,11 @@ export async function applyProject(
             c.poleX = ik.poleX;
             c.poleY = ik.poleY;
             c.enabled = ik.enabled;
+            c.poleParented = !!ik.poleParented;
+            c.poleOffX = ik.poleOffX ?? ik.poleX - ik.targetX;
+            c.poleOffY = ik.poleOffY ?? ik.poleY - ik.targetY;
+            c.targetHidden = !!ik.targetHidden;
+            c.poleHidden = !!ik.poleHidden;
             if (doc.mode === "pose") c.solve();
             c.draw();
         }
