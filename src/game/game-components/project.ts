@@ -7,6 +7,8 @@ import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore, type Obj } from "../../store/object-store";
 import { animation, type AnimSnapshot } from "./animation";
 import { IKConstraint, addIKFromSelection, type IKState } from "./ik";
+import { useEffectsStore } from "../../store/effects-store";
+import type { EffectDef } from "../../effects/effect";
 import { history } from "./history";
 import {
     isDesktop,
@@ -44,6 +46,8 @@ export type ProjectDocument = {
     >;
     anim: AnimSnapshot;
     ik: IKState[];
+    /** particle effects (older projects: missing) */
+    effects?: EffectDef[];
     /** embedded textures: Phaser key -> data URL */
     textures: Record<string, string>;
 };
@@ -126,6 +130,7 @@ export function buildProject(
         parts,
         anim: animation.snapshot(),
         ik: IKConstraint.all.map((c) => c.snapshot()),
+        effects: useEffectsStore.getState().effects.map((e) => ({ ...e })),
         textures,
     };
 }
@@ -405,6 +410,7 @@ export async function applyProject(
                 warnings.push(`Could not restore IK “${ik.name}”.`);
                 continue;
             }
+            c.adoptId(ik.id);
             c.name = ik.name;
             c.targetX = ik.targetX;
             c.targetY = ik.targetY;
@@ -420,6 +426,7 @@ export async function applyProject(
             c.draw();
         }
         Bone.setSelection([]);
+        useEffectsStore.getState().load(doc.effects);
 
         useObjectsStore.getState().bump();
     } finally {

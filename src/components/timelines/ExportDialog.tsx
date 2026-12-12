@@ -5,6 +5,10 @@ import {
     fileNameFor,
 } from "../../export/export-animation";
 import { useAnimationStore } from "../../game/game-components/animation";
+import ImageExport from "./ImageExport";
+import { encodeBinary } from "../../export/binary";
+import { saveBlob } from "../../export/image-export";
+import type { ExportData } from "../../export/format";
 
 /**
  * Export dialog: export all animations (or just the current one), with optional bake.
@@ -17,6 +21,7 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
     const [mode, setMode] = useState<"all" | "current">("all");
     const [bake, setBake] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [tab, setTab] = useState<"json" | "images">("json");
 
     const result = useMemo(
         () =>
@@ -52,7 +57,7 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
             }}
         >
             <div
-                className="w-[520px] max-w-[92vw] bg-[#2e2c2c] border-2 border-[#878080] rounded-lg p-4 flex flex-col gap-3 text-sm text-white"
+                className="w-[560px] max-w-[92vw] max-h-[92vh] overflow-y-auto bg-[#2e2c2c] border-2 border-[#878080] rounded-lg p-4 flex flex-col gap-3 text-sm text-white"
                 onMouseDown={(e) => e.stopPropagation()}
             >
                 <div className="flex items-center justify-between">
@@ -65,6 +70,24 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
                     </button>
                 </div>
 
+                <div className="flex gap-1">
+                    {(["json", "images"] as const).map((t) => (
+                        <button
+                            key={t}
+                            onClick={() => setTab(t)}
+                            className={[
+                                "px-3 py-1 rounded cursor-pointer",
+                                tab === t ? "bg-[#ffd54f] text-black" : "bg-[#4c4747] hover:bg-[#5d5757]",
+                            ].join(" ")}
+                        >
+                            {t === "json" ? "Game data (JSON)" : "Images (sprite sheet / PNG)"}
+                        </button>
+                    ))}
+                </div>
+                {tab === "images" ? (
+                    <ImageExport />
+                ) : (
+                    <>
                 <div className="flex flex-col gap-1.5 text-xs text-[#b5b0b0]">
                     <label className="flex items-center gap-2 cursor-pointer">
                         <input
@@ -145,12 +168,27 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
                         {copied ? "Copied" : "Copy JSON"}
                     </button>
                     <button
+                        className="px-3 py-1 rounded bg-[#4c4747] hover:bg-[#5d5757] cursor-pointer"
+                        title="Compact binary (.skel): smaller and faster to load. See export/BINARY.md"
+                        onClick={() => {
+                            const bytes = encodeBinary(JSON.parse(json) as ExportData);
+                            void saveBlob(
+                                new Blob([bytes as BlobPart], { type: "application/octet-stream" }),
+                                fileName.replace(/\.json$/, ".skel"),
+                            );
+                        }}
+                    >
+                        Download binary (.skel)
+                    </button>
+                    <button
                         className="px-3 py-1 rounded bg-[#ffd54f] text-black cursor-pointer hover:brightness-110"
                         onClick={() => downloadText(json, fileName)}
                     >
                         Download {fileName}
                     </button>
                 </div>
+                    </>
+                )}
             </div>
         </div>
     );

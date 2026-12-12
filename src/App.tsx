@@ -5,6 +5,7 @@ import Tab from "./components/tab/Tab";
 import Inspector from "./components/tab/Inspector";
 import Timeline from "./components/timelines/Timeline";
 import PreviewPanel from "./components/preview/PreviewPanel";
+import EffectDesigner from "./components/effects/EffectDesigner";
 
 function App() {
     //  References to the PhaserGame component (game and scene are exposed)
@@ -17,6 +18,7 @@ function App() {
                 <PreviewPanel />
                 <Inspector />
                 <Timeline />
+                <EffectDesigner />
             </div>
         </div>
     );

@@ -10,6 +10,12 @@ import { IKConstraint } from "../../ik";
  */
 export type BoneMode = "setup" | "pose";
 
+/**
+ * A named spot on a bone (a muzzle, a foot, a hand) for the game to attach things to: spawn an effect there,
+ * hold a weapon... Placed in the bone's own frame: x along the bone from its pivot, y across it, rotation relative to it.
+ */
+export type BonePoint = { name: string; x: number; y: number; rot: number };
+
 /** plain-data copy of everything that defines a bone (used by undo / redo) */
 export type BoneState = {
     id: string;
@@ -27,6 +33,10 @@ export type BoneState = {
     poseRel: number;
     poseX: number;
     poseY: number;
+    /** older projects don't have it */
+    points?: BonePoint[];
+    /** the bone this one was mirrored from / to (Symmetrize); older projects don't have it */
+    mirror?: string | null;
 };
 
 /** Anything that can follow a bone: Rect now, a Sprite/Image class later. */
@@ -103,6 +113,15 @@ export class Bone {
     readonly id = `bone-${++Bone.count}`;
     /** shown in the layers list and the inspector; rename with setName */
     name = `Bone ${Bone.count}`;
+    /** named attachment points (see BonePoint) */
+    points: BonePoint[] = [];
+    /** the point selected on the canvas (drag it, Delete removes it) */
+    /** world x of the symmetry line used by Symmetrize; null = automatic (the pivot of the skeleton's root bone) */
+    static symmetryAxis: number | null = null;
+
+    static selectedPoint: { bone: Bone; index: number } | null = null;
+    /** invisible round click areas, one per point (so points can be picked and dragged) */
+    private pointDots: GameObjects.Arc[] = [];
     /** things (rects, images...) that follow this bone */
     attachments: BoneAttachment[] = [];
     /** hidden bones are not drawn and can't be selected */
@@ -153,6 +172,9 @@ export class Bone {
     poseRel = 0;
     poseX = 0;
     poseY = 0;
+
+    /** id of the opposite-side partner made by Symmetrize (flip paste uses it before looking at names) */
+    mirror: string | null = null;
 
     constructor(
         scene: Scene,
@@ -287,9 +309,12 @@ export class Bone {
         bones: Bone[],
         active: Bone | null = bones[bones.length - 1] ?? null,
     ) {
+        if (IKConstraint.group.size) IKConstraint.setGroup([]);
         const touched = new Set<Bone>([...Bone.selection, ...bones]);
         Bone.selection = new Set(bones);
         Bone.active = active;
+        if (Bone.selectedPoint && !Bone.selection.has(Bone.selectedPoint.bone))
+            Bone.selectedPoint = null;
         touched.forEach((b) => b.refresh());
         Bone.onSelectionChange?.(Bone.active);
     }
@@ -531,6 +556,8 @@ export class Bone {
             poseRel: this.poseRel,
             poseX: this.poseX,
             poseY: this.poseY,
+            points: this.points.map((p) => ({ ...p })),
+            mirror: this.mirror,
         };
     }
 
@@ -548,6 +575,8 @@ export class Bone {
         this.poseRel = s.poseRel;
         this.poseX = s.poseX;
         this.poseY = s.poseY;
+        this.points = (s.points ?? []).map((p) => ({ ...p }));
+        this.mirror = s.mirror ?? null;
         this.parent = s.parent ? (get(s.parent) ?? null) : null;
         this.children = s.children
             .map(get)
@@ -571,10 +600,12 @@ export class Bone {
                     : Bone.active,
             );
         }
+        if (Bone.selectedPoint?.bone === this) Bone.selectedPoint = null;
         this.graphics.setVisible(false);
         this.body.setVisible(false);
         this.pivot.setVisible(false);
         this.poll.setVisible(false);
+        this.syncDots();
     }
 
     revive() {
@@ -583,6 +614,137 @@ export class Bone {
         this.graphics.setVisible(!this.hidden);
         this.body.setVisible(!this.hidden);
         this.refresh();
+    }
+
+    /** select a point on the canvas (its bone becomes the selected bone), or pass null to drop it */
+    static selectPoint(bone: Bone | null, index = 0) {
+        const prev = Bone.selectedPoint?.bone;
+        if (bone) {
+            if (!bone.isSelected || Bone.selection.size !== 1)
+                Bone.setSelection([bone]);
+            Bone.selectedPoint = { bone, index };
+        } else Bone.selectedPoint = null;
+        prev?.drawBone();
+        bone?.drawBone();
+        Bone.onSelectionChange?.(Bone.active);
+    }
+
+    /** remove the point selected on the canvas; true when there was one */
+    static deleteSelectedPoint() {
+        const sp = Bone.selectedPoint;
+        if (!sp || !sp.bone.alive) return false;
+        sp.bone.removePoint(sp.index);
+        return true;
+    }
+
+    /** keep one invisible, draggable circle on top of every point */
+    private syncDots() {
+        const show = this.alive && !this.hidden;
+        const n = show ? this.points.length : 0;
+        while (this.pointDots.length < n) {
+            const dot = this.scene.add
+                .circle(0, 0, 9, 0xffffff)
+                .setDepth(Bone.DEPTH + 6)
+                .setAlpha(0.001)
+                .setInteractive()
+                .setData("bone", this)
+                .setData("point", true);
+            this.scene.input.setDraggable(dot);
+            dot.on("pointerdown", (p: Input.Pointer) => {
+                if (((p.event as MouseEvent).button ?? 0) !== 0) return;
+                Bone.selectPoint(this, this.pointDots.indexOf(dot));
+            });
+            dot.on("drag", (p: Input.Pointer) => {
+                const i = this.pointDots.indexOf(dot);
+                const pt = this.points[i];
+                if (!pt) return;
+                const dx = p.worldX - this.pivot.x;
+                const dy = p.worldY - this.pivot.y;
+                const a = this.angle;
+                const c = Math.cos(a);
+                const s = Math.sin(a);
+                this.points = this.points.map((q, k) =>
+                    k === i ? { ...q, x: dx * c + dy * s, y: -dx * s + dy * c } : q,
+                );
+                this.drawBone();
+                Bone.onChange?.(this);
+            });
+            this.pointDots.push(dot);
+        }
+        while (this.pointDots.length > n) this.pointDots.pop()!.destroy();
+        this.pointDots.forEach((dot, i) => {
+            const w = this.pointWorld(this.points[i]);
+            dot.setPosition(w.x, w.y).setScale(Bone.ui);
+            if (dot.input) dot.input.enabled = !Bone.ghost;
+        });
+    }
+
+    // ---------- attachment points ----------
+
+    /** where a point is in the world right now (follows the pose) */
+    pointWorld(p: BonePoint) {
+        const a = this.angle;
+        const c = Math.cos(a);
+        const s = Math.sin(a);
+        return {
+            x: this.pivot.x + p.x * c - p.y * s,
+            y: this.pivot.y + p.x * s + p.y * c,
+            rot: a + p.rot,
+        };
+    }
+
+    /** a name no other point in the scene uses */
+    static freePointName(base = "point") {
+        const used = new Set<string>();
+        for (const b of Bone.all) for (const p of b.points) used.add(p.name);
+        let name = base;
+        for (let i = 2; used.has(name); i++) name = `${base} ${i}`;
+        return name;
+    }
+
+    /** add a point (at the tip of the bone unless told otherwise) and return it */
+    addPoint(at?: Partial<BonePoint>) {
+        const p: BonePoint = {
+            name: Bone.freePointName(),
+            x: this.length,
+            y: 0,
+            rot: 0,
+            ...at,
+        };
+        this.points = [...this.points, p];
+        this.drawBone();
+        Bone.onChange?.(this);
+        return p;
+    }
+
+    /** change a point; a name another point already has is refused */
+    setPoint(index: number, patch: Partial<BonePoint>) {
+        const old = this.points[index];
+        if (!old) return;
+        const next = { ...old, ...patch };
+        next.name = next.name.trim();
+        if (
+            !next.name ||
+            (next.name !== old.name &&
+                [...Bone.all].some((b) =>
+                    b.points.some((q) => q !== old && q.name === next.name),
+                ))
+        )
+            next.name = old.name;
+        this.points = this.points.map((p, i) => (i === index ? next : p));
+        this.drawBone();
+        Bone.onChange?.(this);
+    }
+
+    removePoint(index: number) {
+        const sp = Bone.selectedPoint;
+        if (sp && sp.bone === this) {
+            if (sp.index === index) Bone.selectedPoint = null;
+            else if (sp.index > index) sp.index--;
+        }
+        this.points = this.points.filter((_, i) => i !== index);
+        this.drawBone();
+        Bone.onChange?.(this);
     }
 
     /** rename (empty names are ignored) */
@@ -851,6 +1013,27 @@ export class Bone {
         this.graphics.moveTo(this.pivot.x, this.pivot.y);
         this.graphics.lineTo(this.poll.x, this.poll.y);
         this.graphics.strokePath();
+
+        // attachment points: a small ring with a dot
+        this.points.forEach((p, i) => {
+            const w = this.pointWorld(p);
+            const r = 5 * Bone.ui;
+            const sel =
+                Bone.selectedPoint?.bone === this &&
+                Bone.selectedPoint.index === i;
+            const col = sel ? 0xffd54f : 0x4fc3f7;
+            this.graphics.lineStyle(1.5 * Bone.ui, col);
+            this.graphics.strokeCircle(w.x, w.y, sel ? r * 1.4 : r);
+            this.graphics.fillStyle(col, 1);
+            this.graphics.fillCircle(w.x, w.y, r * 0.35);
+            this.graphics.lineBetween(
+                w.x,
+                w.y,
+                w.x + Math.cos(w.rot) * r * 2,
+                w.y + Math.sin(w.rot) * r * 2,
+            );
+        });
+        this.syncDots();
 
         // keep the click area on top of the line
         this.body

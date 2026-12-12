@@ -87,7 +87,8 @@ export function solve2BoneIK(
 }
 
 export class IKConstraint {
-    readonly id: string;
+    /** only ever replaced when a project is loaded (animation tracks refer to it) */
+    id: string;
     name: string;
     boneA: Bone;
     boneB: Bone;
@@ -121,6 +122,15 @@ export class IKConstraint {
 
     static all: IKConstraint[] = [];
 
+    /** IKs picked together (A = select all): both handles show the white ring, and I keys them all */
+    static group = new Set<IKConstraint>();
+
+    static setGroup(list: IKConstraint[]) {
+        const touched = new Set([...IKConstraint.group, ...list]);
+        IKConstraint.group = new Set(list);
+        touched.forEach((c) => c.draw());
+    }
+
     /** Bones that are currently driven by an active IK (cannot be edited manually). */
     static lockedBones = new Set<Bone>();
 
@@ -140,7 +150,7 @@ export class IKConstraint {
         this.poleY = pole.y;
 
         this.targetHandle = scene.add
-            .circle(this.targetX, this.targetY, 8, 0x4caf50)
+            .circle(this.targetX, this.targetY, 5, 0x4caf50)
             .setDepth(Bone.DEPTH + 20)
             .setInteractive({ draggable: true })
             .setData("ik", this)
@@ -148,7 +158,7 @@ export class IKConstraint {
         this.targetHandle.on("pointerdown", () => this.select("target"));
 
         this.poleHandle = scene.add
-            .circle(this.poleX, this.poleY, 6, 0x9c27b0)
+            .circle(this.poleX, this.poleY, 4, 0x9c27b0)
             .setDepth(Bone.DEPTH + 20)
             .setInteractive({ draggable: true })
             .setData("ik", this)
@@ -225,6 +235,19 @@ export class IKConstraint {
         useObjectsStore.getState().bump();
     }
 
+    /** the animation sets the handles (keys of this IK at the playhead) and the chain follows */
+    setPlayback(tx: number, ty: number, px?: number, py?: number) {
+        this.targetX = tx;
+        this.targetY = ty;
+        if (this.poleParented) this.followTarget();
+        else if (px !== undefined && py !== undefined) {
+            this.poleX = px;
+            this.poleY = py;
+        }
+        this.solve();
+        this.draw();
+    }
+
     /** type exact numbers (pose mode: the chain follows right away) */
     setTargetPos(x: number, y: number) {
         this.targetX = x;
@@ -286,11 +309,13 @@ export class IKConstraint {
     }
 
     select(part: "ik" | "target" | "pole" = "ik") {
+        IKConstraint.setGroup([]);
         useObjectsStore.getState().setSelectedIK({ ik: this, part });
         this.draw();
     }
 
     private isSelected(part: "target" | "pole") {
+        if (IKConstraint.group.has(this)) return true;
         const s = useObjectsStore.getState().selectedIK;
         return !!s && s.ik === this && s.part === part;
     }
@@ -325,7 +350,15 @@ export class IKConstraint {
      * Put the target on the chain's current tip (and fix the pole if it is on the wrong side of a bent chain).
      * Called when entering pose mode, so changes made in setup mode don't make the chain jump to an old target.
      */
-    private anchor() {
+    /** use the id a saved project gave this constraint (keeps animation tracks attached) */
+    adoptId(id: string) {
+        this.id = id;
+        const n = parseInt(id.replace(/\D+/g, ""), 10);
+        if (Number.isFinite(n) && n >= nextId) nextId = n + 1;
+    }
+
+    /** put the target back on the tip of the chain (and the pole on its bend side) without moving the bones */
+    anchor() {
         if (this.destroyed || !this.enabled) return;
         this.targetX = this.boneB.poll.x;
         this.targetY = this.boneB.poll.y;
@@ -575,6 +608,7 @@ export class IKConstraint {
     destroy() {
         if (this.destroyed) return;
         this.destroyed = true;
+        IKConstraint.group.delete(this);
         const st = useObjectsStore.getState();
         if (st.selectedIK?.ik === this) st.setSelectedIK(null);
         this.targetHandle.destroy();

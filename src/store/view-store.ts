@@ -6,6 +6,9 @@ type view_store_type = {
     split: boolean;
     /** which tab the right panel shows */
     tab: "inspector" | "mesh";
+    /** the timeline is folded to its header (the split view then takes the space) */
+    timelineCollapsed: boolean;
+    setTimelineCollapsed: (v: boolean) => void;
     toggleSplit: () => void;
     setTab: (tab: "inspector" | "mesh") => void;
 };
@@ -13,6 +16,8 @@ type view_store_type = {
 export const useViewStore = create<view_store_type>()((set) => ({
     split: false,
     tab: "inspector",
+    timelineCollapsed: false,
+    setTimelineCollapsed: (timelineCollapsed) => set({ timelineCollapsed }),
     toggleSplit: () => set((s) => ({ split: !s.split })),
     setTab: (tab) => set({ tab }),
 }));

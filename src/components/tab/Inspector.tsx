@@ -16,6 +16,8 @@ import {
     cssColor,
 } from "../../game/game-components/objects/objetcs/mesh-tools";
 import { useViewStore } from "../../store/view-store";
+import { clamp, useLayoutStore } from "../../store/layout-store";
+import Resizer from "../Resizer";
 import { useBendyStore, MAX_SEGMENTS } from "../../store/bendy-store";
 import { canResegment, resegmentChain } from "../../game/game-components/bendy";
 
@@ -29,6 +31,9 @@ export default function Inspector() {
     const setTab = useViewStore((s) => s.setTab);
     const editing = useMeshEditStore((s) => s.target);
     const placing = useBendyStore((s) => s.phase) !== "off";
+    const layout = useLayoutStore();
+    const { inspectorW, inspectorSplit } = layout;
+    const box = useRef<HTMLDivElement>(null);
 
     // starting to edit a mesh opens the Mesh tab; the bendy bone tool lives on the other one
     useEffect(() => {
@@ -53,19 +58,61 @@ export default function Inspector() {
     );
 
     return (
-        <div className="absolute top-0 left-full w-[20vw] -translate-x-full h-full flex justify-center items-center ">
-            <div className="bg-[#2e2c2c] w-full h-[99%] rounded-lg flex flex-col border-2 border-[#878080] overflow-hidden">
+        <div
+            className="absolute top-0 left-full -translate-x-full h-full flex justify-center items-center"
+            style={{ width: inspectorW }}
+        >
+            <Resizer
+                edge="left"
+                onDrag={(dx) =>
+                    layout.set({
+                        inspectorW: clamp(
+                            inspectorW - dx,
+                            200,
+                            window.innerWidth - 300,
+                        ),
+                    })
+                }
+            />
+            <div
+                ref={box}
+                className="bg-[#2e2c2c] w-full h-[99%] rounded-lg flex flex-col border-2 border-[#878080] overflow-hidden"
+            >
                 <div className="flex border-b-2 border-[#878080]">
                     {tabButton("inspector", "Inspector")}
                     {tabButton("mesh", "Mesh")}
                 </div>
                 {tab === "inspector" ? (
                     <>
-                        <div className="flex-1 min-h-0 overflow-y-auto p-3">
+                        <div
+                            className="min-h-0 overflow-y-auto p-3"
+                            style={{ flex: `${inspectorSplit} 1 0` }}
+                        >
                             <Layers />
                         </div>
-                        <div className="h-0 border-t-2 border-[#878080]" />
-                        <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
+                        <div
+                            title="Drag to resize"
+                            className="h-1.5 shrink-0 bg-[#878080] cursor-ns-resize hover:bg-[#ffd54f]"
+                            onPointerDown={(e) => {
+                                e.preventDefault();
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                            }}
+                            onPointerMove={(e) => {
+                                if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                                    return;
+                                const h = box.current?.clientHeight || 1;
+                                layout.set({
+                                    inspectorSplit: clamp(
+                                        inspectorSplit + e.movementY / h,
+                                        0.1,
+                                        0.9,
+                                    ),
+                                });
+                            }}
+                        />
+                        <div
+                            style={{ flex: `${1 - inspectorSplit} 1 0` }}
+                            className="min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
                             <BendyPanel />
                             <Properties />
                         </div>
@@ -1103,6 +1150,8 @@ function Properties() {
                     />
                 </Group>
 
+                <PointsGroup bone={b} />
+
                 <div className="text-[11px] text-[#878080]">
                     {posing
                         ? "Pose: rotate and move only, length is locked"
@@ -1358,6 +1407,72 @@ function Group({
                 {label}
             </div>
             <div className="grid grid-cols-2 gap-2">{children}</div>
+        </div>
+    );
+}
+
+/** attachment points of a bone: named spots a game can attach effects / weapons to */
+function PointsGroup({ bone }: { bone: Bone }) {
+    return (
+        <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between">
+                <div className="text-[11px] uppercase tracking-wide text-[#878080]">
+                    Points
+                </div>
+                <button
+                    className="text-[11px] rounded bg-[#3a3535] px-1.5 py-0.5 text-white"
+                    onClick={() => bone.addPoint()}
+                >
+                    + Add point
+                </button>
+            </div>
+            {bone.points.length === 0 && (
+                <div className="text-[11px] text-[#878080]">
+                    A point is a named spot on this bone (a muzzle, a hand) that
+                    your game can attach effects or items to.
+                </div>
+            )}
+            {bone.points.map((p, i) => (
+                <div
+                    key={i}
+                    className="flex flex-col gap-1 rounded border border-[#3a3535] p-1.5"
+                >
+                    <div className="flex gap-1">
+                        <div className="flex-1">
+                            <NameField
+                                value={p.name}
+                                onCommit={(v) => bone.setPoint(i, { name: v })}
+                            />
+                        </div>
+                        <button
+                            className="text-xs px-1.5 text-[#e57373]"
+                            title="Remove point"
+                            onClick={() => bone.removePoint(i)}
+                        >
+                            ✕
+                        </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                        <NumberField
+                            label="X"
+                            value={p.x}
+                            onCommit={(v) => bone.setPoint(i, { x: v })}
+                        />
+                        <NumberField
+                            label="Y"
+                            value={p.y}
+                            onCommit={(v) => bone.setPoint(i, { y: v })}
+                        />
+                        <NumberField
+                            label="Angle °"
+                            value={Math.round((p.rot * 180) / Math.PI)}
+                            onCommit={(v) =>
+                                bone.setPoint(i, { rot: (v * Math.PI) / 180 })
+                            }
+                        />
+                    </div>
+                </div>
+            ))}
         </div>
     );
 }

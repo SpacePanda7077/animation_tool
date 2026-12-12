@@ -48,7 +48,7 @@ const into = (b: PreviewBone, p: P): P => {
 };
 
 /** every bone's transform; `pose` gives a bone's pose values, null = the setup skeleton */
-function skeleton(
+export function skeleton(
     bones: Bone[],
     pose: ((b: Bone) => PosedValues) | null,
 ): Map<Bone, PreviewBone> {

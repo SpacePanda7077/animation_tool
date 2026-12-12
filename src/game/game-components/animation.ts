@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import type { Scene } from "phaser";
 import { Bone } from "./objects/objetcs/Bone";
+import { IKConstraint } from "./ik";
+import { useEffectsStore } from "../../store/effects-store";
 import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore } from "../../store/object-store";
 import { history } from "./history";
@@ -26,6 +28,62 @@ export type Key = {
      * range of motion instead of taking the shortest path.
      */
     direct?: boolean;
+    /**
+     * IK tracks only (the track id is the IK's id): x / y are the TARGET in world space and px / py the POLE.
+     * Bone tracks never have them.
+     */
+    px?: number;
+    py?: number;
+};
+
+/**
+ * A named moment in the animation that your game reacts to (a footstep, a hit, a muzzle flash).
+ * `int`, `float` and `text` are free parameters, `point` optionally names an attachment point it happens at.
+ */
+export type AnimEvent = {
+    id: string;
+    frame: number;
+    name: string;
+    int: number;
+    float: number;
+    text: string;
+    /** name of a bone attachment point, "" = none */
+    point: string;
+};
+
+/**
+ * A particle effect started by the animation: from `frame` on, the effect `effect` (an id from the effect designer)
+ * plays at its target. The effect's own loop setting is ignored here: a burst fires once, a stream emits for its
+ * duration (or `length` frames when set, or until the animation ends).
+ */
+export type FxClip = {
+    id: string;
+    frame: number;
+    /** id of the effect in the designer */
+    effect: string;
+    /** "world": fixed place. "bone": a bone's pivot. "tip": the far end of a bone. "point": an attachment point. */
+    kind: "world" | "bone" | "tip" | "point";
+    /** bone id (kind "bone" / "tip") or point name (kind "point") */
+    target: string;
+    /** offset from the target, in the target's frame (world axes for "world") */
+    x: number;
+    y: number;
+    scale: number;
+    /** degrees, added to the target's rotation */
+    rot: number;
+    /** colour multiplied onto the effect, "" = none */
+    tint: string;
+    /** timeline lane (0 = top); clips on different lanes stack like layers. Editor-only, missing = 0. */
+    lane?: number;
+    /**
+     * Keyed parameters (see effects/clip.ts): parameter name -> keys sorted by `t` (frames since the clip started).
+     * Names: x, y, scale, rot, tint, and any number / colour of the effect. Missing on older clips.
+     */
+    keys?: Record<string, { t: number; v: number | string }[]>;
+    /** fixed values that replace the effect's own for this clip only (parameter name -> value) */
+    overrides?: Record<string, number | string>;
+    /** how long it plays, in frames. Stream: emits for this long. Burst: shown for this long, then cut. 0 = automatic. */
+    length: number;
 };
 
 /** keys per bone id, always sorted by frame, at most one key per frame */
@@ -38,6 +96,10 @@ export type AnimData = {
     end: number;
     loop: boolean;
     tracks: Tracks;
+    /** events, sorted by frame (several may share a frame) */
+    events: AnimEvent[];
+    /** effect clips, sorted by frame */
+    fx: FxClip[];
 };
 
 const DEFAULT_ANIM: AnimData = {
@@ -45,6 +107,8 @@ const DEFAULT_ANIM: AnimData = {
     end: 60,
     loop: true,
     tracks: {},
+    events: [],
+    fx: [],
 };
 
 /** every animation and which one is open (what undo / redo saves) */
@@ -59,6 +123,12 @@ type AnimStore = AnimData & {
     playing: boolean;
     /** selected keys, see keyId() */
     selected: string[];
+    /** the selected event (its id) */
+    selectedEvent: string | null;
+    /** the selected effect clip (its id) */
+    selectedFx: string | null;
+    /** the last event that fired while playing, for the timeline to flash */
+    fired: { text: string; at: number } | null;
     /** name of the currently active animation */
     currentName: string;
     /** all named animations (working state is always mirrored into this for the current one) */
@@ -82,6 +152,10 @@ type ClipKey = {
     y: number;
     interp: Interp;
     direct?: boolean;
+    /** an IK key: boneId is the IK's id, x / y the target and px / py the pole */
+    ik?: boolean;
+    px?: number;
+    py?: number;
 };
 export type Clip = { keys: ClipKey[]; span: number };
 
@@ -90,8 +164,11 @@ export const useAnimationStore = create<AnimStore>(() => ({
     frame: 0,
     playing: false,
     selected: [],
+    selectedEvent: null,
+    selectedFx: null,
+    fired: null,
     currentName: "idle",
-    animations: { idle: { ...DEFAULT_ANIM, tracks: {} } },
+    animations: { idle: { ...DEFAULT_ANIM, tracks: {}, events: [], fx: [] } },
     clip: null,
     flipMode: "swap",
     notice: "",
@@ -114,6 +191,8 @@ const copyAnimData = (d: AnimData): AnimData => ({
     end: d.end,
     loop: d.loop,
     tracks: copyTracks(d.tracks),
+    events: (d.events ?? []).map((e) => ({ ...e })),
+    fx: (d.fx ?? []).map((c) => ({ ...c })),
 });
 
 const matchCase = (from: string, to: string) =>
@@ -183,7 +262,7 @@ export function lerpAngle(a: number, b: number, t: number): number {
 export function sample(
     keys: Key[],
     f: number,
-): { rot: number; x: number; y: number } | null {
+): { rot: number; x: number; y: number; px?: number; py?: number } | null {
     const n = keys.length;
     if (!n) return null;
     if (f <= keys[0].frame) return keys[0];
@@ -199,6 +278,12 @@ export function sample(
         rot: a.direct ? a.rot + (b.rot - a.rot) * t : lerpAngle(a.rot, b.rot, t),
         x: a.x + (b.x - a.x) * t,
         y: a.y + (b.y - a.y) * t,
+        ...(a.px !== undefined && b.px !== undefined
+            ? {
+                  px: a.px + (b.px - a.px) * t,
+                  py: (a.py ?? 0) + ((b.py ?? 0) - (a.py ?? 0)) * t,
+              }
+            : {}),
     };
 }
 
@@ -253,6 +338,7 @@ class Animation {
             e.preventDefault();
             this.jumpKey(-1);
         } else if (e.code === "Delete") {
+            if (Bone.selectedPoint) return; // that Delete removes the point
             this.deleteSelected();
         }
     };
@@ -298,6 +384,8 @@ class Animation {
             end: st.end,
             loop: st.loop,
             tracks: copyTracks(st.tracks),
+            events: st.events.map((e) => ({ ...e })),
+            fx: st.fx.map((c) => ({ ...c })),
         };
         useAnimationStore.setState({
             animations: { ...st.animations, [st.currentName]: data },
@@ -313,9 +401,13 @@ class Animation {
             end: data.end,
             loop: data.loop,
             tracks: copyTracks(data.tracks),
+            events: (data.events ?? []).map((e) => ({ ...e })),
+            fx: (data.fx ?? []).map((c) => ({ ...c })),
             frame: 0,
             playing: false,
             selected: [],
+            selectedEvent: null,
+            selectedFx: null,
         });
         this.apply();
     }
@@ -463,6 +555,15 @@ class Animation {
             for (const o of useObjectsStore.getState().objects) {
                 if (o instanceof Bone && o.alive && !o.parent) o.layout();
             }
+            // IK handles follow their keys (the chain re-solves toward them); an IK without keys just sits on its chain
+            if (Bone.mode === "pose") {
+                for (const c of IKConstraint.all) {
+                    const keys = tracks[c.id];
+                    const s = keys && sample(keys, frame);
+                    if (s) c.setPlayback(s.x, s.y, s.px, s.py);
+                    else c.anchor();
+                }
+            }
         });
     }
 
@@ -482,6 +583,7 @@ class Animation {
         const tick = (now: number) => {
             const s = useAnimationStore.getState();
             if (!s.playing) return;
+            const before = s.frame;
             let f = s.frame + ((now - this.last) / 1000) * s.fps;
             this.last = now;
             let finished = false;
@@ -493,11 +595,32 @@ class Animation {
                 }
             }
             useAnimationStore.setState({ frame: f });
+            this.fire(before, f, s.end);
             this.apply();
             if (finished) this.stop();
             else this.raf = requestAnimationFrame(tick);
         };
         this.raf = requestAnimationFrame(tick);
+    }
+
+    /** events passed between two playhead positions (wrapping round the end of a loop) show in the timeline */
+    private fire(from: number, to: number, end: number) {
+        const { events } = useAnimationStore.getState();
+        if (!events.length) return;
+        const wrapped = to < from;
+        const hit = events.filter((e) =>
+            wrapped
+                ? e.frame > from || e.frame <= to
+                : e.frame > from && e.frame <= to,
+        );
+        if (!hit.length) return;
+        void end;
+        useAnimationStore.setState({
+            fired: {
+                text: hit.map((e) => e.name).join(", "),
+                at: performance.now(),
+            },
+        });
     }
 
     stop() {
@@ -562,16 +685,79 @@ class Animation {
             });
             ids.push(keyId(b.id, frame));
         }
+        // IK handles: the selected IK, and every IK whose chain has a selected bone
+        const picked = useObjectsStore.getState().selectedIK?.ik;
+        for (const c of IKConstraint.all) {
+            if (!c.enabled) continue;
+            if (
+                c !== picked &&
+                !IKConstraint.group.has(c) &&
+                !Bone.selection.has(c.boneA) &&
+                !Bone.selection.has(c.boneB)
+            )
+                continue;
+            const old = tracks[c.id] ?? [];
+            const same = old.find((k) => k.frame === frame);
+            tracks[c.id] = putKey(old, {
+                frame,
+                rot: 0,
+                x: c.targetX,
+                y: c.targetY,
+                px: c.poleX,
+                py: c.poleY,
+                interp: same?.interp ?? old[old.length - 1]?.interp ?? "linear",
+            });
+            ids.push(keyId(c.id, frame));
+            // the chain's own bones get a key too, so a game that doesn't solve IK still plays the motion
+            for (const b of [c.boneA, c.boneB]) {
+                if (!b.alive || Bone.selection.has(b)) continue;
+                const ob = tracks[b.id] ?? [];
+                tracks[b.id] = putKey(ob, {
+                    frame,
+                    rot: b.poseRel,
+                    x: b.poseX,
+                    y: b.poseY,
+                    interp:
+                        ob.find((k) => k.frame === frame)?.interp ??
+                        ob[ob.length - 1]?.interp ??
+                        "linear",
+                });
+                ids.push(keyId(b.id, frame));
+            }
+        }
         if (ids.length) this.commit(tracks, ids);
     }
 
     /** key one bone on any frame (double click in the timeline): keeps what the track already says there */
     insertKeyAt(boneId: string, frame: number) {
         if (!animating() || !this.builder) return;
-        const b = this.builder.registry.get(boneId);
-        if (!(b instanceof Bone) || !b.alive) return;
         const st = useAnimationStore.getState();
         const f = Math.min(st.end, Math.max(0, Math.round(frame)));
+        const ik = IKConstraint.all.find((c) => c.id === boneId);
+        if (ik) {
+            const tracks = copyTracks(st.tracks);
+            const old = tracks[ik.id] ?? [];
+            const s = sample(old, f) ?? {
+                rot: 0,
+                x: ik.targetX,
+                y: ik.targetY,
+                px: ik.poleX,
+                py: ik.poleY,
+            };
+            tracks[ik.id] = putKey(old, {
+                frame: f,
+                rot: 0,
+                x: s.x,
+                y: s.y,
+                px: s.px ?? ik.poleX,
+                py: s.py ?? ik.poleY,
+                interp: old.find((k) => k.frame === f)?.interp ?? "linear",
+            });
+            this.commit(tracks, [keyId(ik.id, f)]);
+            return;
+        }
+        const b = this.builder.registry.get(boneId);
+        if (!(b instanceof Bone) || !b.alive) return;
         const tracks = copyTracks(st.tracks);
         const old = tracks[boneId] ?? [];
         const s = sample(old, f) ?? { rot: b.poseRel, x: b.poseX, y: b.poseY };
@@ -591,10 +777,22 @@ class Animation {
         const st = useAnimationStore.getState();
         const frame = Math.round(st.frame);
         const ids = [...Bone.selection].map((b) => keyId(b.id, frame));
+        for (const c of IKConstraint.all)
+            if (Bone.selection.has(c.boneA) || Bone.selection.has(c.boneB))
+                ids.push(keyId(c.id, frame));
         this.removeKeys(new Set(ids));
     }
 
     deleteSelected() {
+        const st = useAnimationStore.getState();
+        if (st.selectedEvent && st.selected.length === 0) {
+            this.deleteEvent(st.selectedEvent);
+            return;
+        }
+        if (st.selectedFx && st.selected.length === 0) {
+            this.deleteFx(st.selectedFx);
+            return;
+        }
         this.removeKeys(new Set(useAnimationStore.getState().selected));
     }
 
@@ -669,15 +867,35 @@ class Animation {
         if (st.selected.length) {
             const items = st.selected
                 .map((id) => parseId(id))
-                .filter(([bid]) => reg.get(bid) instanceof Bone);
+                .filter(
+                    ([bid]) =>
+                        reg.get(bid) instanceof Bone ||
+                        IKConstraint.all.some((c) => c.id === bid),
+                );
             if (!items.length) return false;
             base = Math.min(...items.map(([, f]) => f));
             let last = base;
             for (const [bid, f] of items) {
                 const k = st.tracks[bid]?.find((x) => x.frame === f);
-                const b = reg.get(bid) as Bone;
+                const ikc = IKConstraint.all.find((c) => c.id === bid);
                 if (!k) continue;
                 last = Math.max(last, f);
+                if (ikc) {
+                    out.push({
+                        boneId: bid,
+                        name: ikc.name,
+                        df: f - base,
+                        rot: k.rot,
+                        x: k.x,
+                        y: k.y,
+                        interp: k.interp,
+                        ik: true,
+                        px: k.px,
+                        py: k.py,
+                    });
+                    continue;
+                }
+                const b = reg.get(bid) as Bone;
                 out.push({
                     boneId: bid,
                     name: b.name,
@@ -721,6 +939,11 @@ class Animation {
     private counterpart(boneId: string, name: string): Bone | null {
         const reg = this.builder?.registry;
         const self = reg?.get(boneId);
+        // a partner made by Symmetrize wins over names
+        if (self instanceof Bone && self.mirror) {
+            const m = reg?.get(self.mirror);
+            if (m instanceof Bone && m.alive) return m;
+        }
         const other = flipName(name);
         if (other) {
             const found = useObjectsStore
@@ -747,6 +970,35 @@ class Animation {
         let moved = 0;
         const unpaired: string[] = [];
         for (const c of clip.keys) {
+            if (c.ik) {
+                const other = flip ? flipName(c.name) : null;
+                const ik =
+                    (other && IKConstraint.all.find((q) => q.name === other)) ||
+                    IKConstraint.all.find((q) => q.id === c.boneId);
+                if (!ik) continue;
+                const frame = at + c.df;
+                end = Math.max(end, frame);
+                let { x, y, px, py } = c;
+                if (flip && st.flipMode === "mirror") {
+                    // the target and the pole are world points: mirror them across the symmetry line
+                    let root: Bone = ik.boneA;
+                    while (root.parent) root = root.parent;
+                    const axis = Bone.symmetryAxis ?? root.baseX;
+                    x = 2 * axis - x;
+                    if (px !== undefined) px = 2 * axis - px;
+                }
+                tracks[ik.id] = putKey(tracks[ik.id] ?? [], {
+                    frame,
+                    rot: c.rot,
+                    x,
+                    y,
+                    px,
+                    py,
+                    interp: c.interp,
+                });
+                ids.push(keyId(ik.id, frame));
+                continue;
+            }
             const reg = this.builder.registry.get(c.boneId);
             const target = flip
                 ? this.counterpart(c.boneId, c.name)
@@ -761,7 +1013,11 @@ class Animation {
             let { rot, x, y } = c;
             // mirror: the target does the mirror image (turns the other way). A child's x runs along its parent,
             // so only y flips; a root's x is across the world, so x flips.
-            if (flip && st.flipMode === "mirror") {
+            const linked =
+                flip &&
+                reg instanceof Bone &&
+                reg.mirror === target.id;
+            if (flip && (linked || st.flipMode === "mirror")) {
                 rot = -rot;
                 if (target.parent) y = -y;
                 else x = -x;
@@ -868,6 +1124,160 @@ class Animation {
             useAnimationStore.setState({ selected: [] });
     }
 
+    // ---------- events ----------
+
+    private commitEvents(events: AnimEvent[], selectedEvent: string | null) {
+        events.sort((a, b) => a.frame - b.frame);
+        useAnimationStore.setState({ events, selectedEvent });
+        this.saveCurrent();
+        this.touch();
+    }
+
+    /** add an event on the playhead (or on `frame`) and select it */
+    addEvent(frame?: number) {
+        const st = useAnimationStore.getState();
+        const f = Math.max(0, Math.min(st.end, Math.round(frame ?? st.frame)));
+        const e: AnimEvent = {
+            id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            frame: f,
+            name: "event",
+            int: 0,
+            float: 0,
+            text: "",
+            point: "",
+        };
+        this.commitEvents([...st.events, e], e.id);
+        return e;
+    }
+
+    updateEvent(id: string, patch: Partial<Omit<AnimEvent, "id">>) {
+        const st = useAnimationStore.getState();
+        const events = st.events.map((e) => {
+            if (e.id !== id) return e;
+            const next = { ...e, ...patch };
+            next.frame = Math.max(0, Math.min(st.end, Math.round(next.frame)));
+            if (!next.name.trim()) next.name = e.name;
+            return next;
+        });
+        this.commitEvents(events, st.selectedEvent);
+    }
+
+    deleteEvent(id: string) {
+        const st = useAnimationStore.getState();
+        this.commitEvents(
+            st.events.filter((e) => e.id !== id),
+            st.selectedEvent === id ? null : st.selectedEvent,
+        );
+    }
+
+    selectEvent(id: string | null) {
+        useAnimationStore.setState({
+            selectedEvent: id,
+            ...(id ? { selected: [], selectedFx: null } : {}),
+        });
+    }
+
+    // ---------- effect clips ----------
+
+    private commitFx(fx: FxClip[], selectedFx: string | null) {
+        fx.sort((a, b) => a.frame - b.frame);
+        useAnimationStore.setState({ fx, selectedFx });
+        this.saveCurrent();
+        this.touch();
+    }
+
+    /** start an effect at the playhead (or `frame`); `effect` = designer effect id, default the first one */
+    addFx(frame?: number, effect?: string, lane?: number) {
+        const st = useAnimationStore.getState();
+        const fxId = effect ?? useEffectsStore.getState().effects[0]?.id;
+        if (!fxId) {
+            useAnimationStore.setState({
+                notice: "Make an effect first (top bar: effects).",
+            });
+            setTimeout(() => useAnimationStore.setState({ notice: "" }), 5000);
+            return null;
+        }
+        const f = Math.max(0, Math.min(st.end, Math.round(frame ?? st.frame)));
+        // by default follow the selected bone, so "add an effect to the hand" is one click
+        const sp = Bone.selectedPoint;
+        const point = sp && sp.bone.alive ? sp.bone.points[sp.index] : null;
+        const bone = Bone.active && Bone.active.alive ? Bone.active : null;
+        const c: FxClip = {
+            id: `fx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            frame: f,
+            effect: fxId,
+            kind: point ? "point" : bone ? "bone" : "world",
+            target: point ? point.name : bone ? bone.id : "",
+            x: 0,
+            y: 0,
+            scale: 1,
+            rot: 0,
+            tint: "",
+            length: 0,
+        };
+        c.lane = lane ?? this.freeLane(st.fx, c);
+        this.commitFx([...st.fx, c], c.id);
+        useAnimationStore.setState({ selectedEvent: null, selected: [] });
+        return c;
+    }
+
+    /** frames a clip occupies on the timeline (mirrors the timeline block) */
+    fxExtent(c: FxClip) {
+        if (c.length > 0) return c.length;
+        const st = useAnimationStore.getState();
+        const def = useEffectsStore.getState().effects.find((e) => e.id === c.effect);
+        if (!def) return 1;
+        if (def.type !== "trail" && def.mode === "burst")
+            return Math.max(1, Math.round(def.lifeMax * st.fps));
+        return def.duration > 0
+            ? Math.max(1, Math.round(def.duration * st.fps))
+            : Math.max(1, st.end - c.frame);
+    }
+
+    /** the first lane where `c` overlaps nothing */
+    private freeLane(fx: FxClip[], c: FxClip) {
+        const a0 = c.frame;
+        const a1 = c.frame + this.fxExtent(c);
+        for (let lane = 0; ; lane++) {
+            const clash = fx.some(
+                (o) =>
+                    o.id !== c.id &&
+                    (o.lane ?? 0) === lane &&
+                    o.frame < a1 &&
+                    o.frame + this.fxExtent(o) > a0,
+            );
+            if (!clash) return lane;
+        }
+    }
+
+    updateFx(id: string, patch: Partial<Omit<FxClip, "id">>) {
+        const st = useAnimationStore.getState();
+        const fx = st.fx.map((c) => {
+            if (c.id !== id) return c;
+            const next = { ...c, ...patch };
+            next.frame = Math.max(0, Math.min(st.end, Math.round(next.frame)));
+            next.length = Math.max(0, Math.round(next.length));
+            if (next.lane !== undefined) next.lane = Math.max(0, Math.round(next.lane));
+            return next;
+        });
+        this.commitFx(fx, st.selectedFx);
+    }
+
+    deleteFx(id: string) {
+        const st = useAnimationStore.getState();
+        this.commitFx(
+            st.fx.filter((c) => c.id !== id),
+            st.selectedFx === id ? null : st.selectedFx,
+        );
+    }
+
+    selectFx(id: string | null) {
+        useAnimationStore.setState({
+            selectedFx: id,
+            ...(id ? { selected: [], selectedEvent: null } : {}),
+        });
+    }
+
     // ---------- undo / redo support ----------
 
     /** a copy of every animation (the open one is read from the working fields) and which one is open */
@@ -881,6 +1291,8 @@ class Animation {
             end: st.end,
             loop: st.loop,
             tracks: st.tracks,
+            events: st.events,
+            fx: st.fx,
         });
         return { currentName: st.currentName, animations };
     }
@@ -907,7 +1319,15 @@ class Animation {
             end: cur.end,
             loop: cur.loop,
             tracks,
+            events: cur.events,
+            fx: cur.fx ?? [],
+            selectedFx: (cur.fx ?? []).some((c) => c.id === st.selectedFx)
+                ? st.selectedFx
+                : null,
             selected,
+            selectedEvent: cur.events.some((e) => e.id === st.selectedEvent)
+                ? st.selectedEvent
+                : null,
             frame: Math.min(st.frame, cur.end),
         });
         this.apply();

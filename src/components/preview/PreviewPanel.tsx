@@ -1,8 +1,10 @@
+import { fxPlayer } from "../../effects/player";
+import { drawEffect } from "../../effects/effect";
 import { useEffect, useRef, useState } from "react";
 import { EventBus } from "../../game/EventBus";
 import { useObjectsStore } from "../../store/object-store";
 import { useViewStore } from "../../store/view-store";
-import { animation } from "../../game/game-components/animation";
+import { animation, useAnimationStore } from "../../game/game-components/animation";
 import {
     drawPreview,
     pickBone,
@@ -11,6 +13,8 @@ import {
     type PreviewBone,
 } from "../../game/game-components/preview";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+import { clamp, useLayoutStore } from "../../store/layout-store";
+import Resizer from "../Resizer";
 import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 
 /**
@@ -32,6 +36,9 @@ const readPose = (b: Bone) => ({ rot: b.poseRel, x: b.poseX, y: b.poseY });
 
 function Preview() {
     const mode = useObjectsStore((s) => s.mode);
+    const layout = useLayoutStore();
+    const { inspectorW, previewW, previewTop, timelineH } = layout;
+    const collapsed = useViewStore((s) => s.timelineCollapsed);
     const panel = useRef<HTMLDivElement>(null);
     const canvas = useRef<HTMLCanvasElement>(null);
     const [showBones, setShowBones] = useState(true);
@@ -141,6 +148,9 @@ function Preview() {
                         .getSourceImage() as HTMLImageElement) ?? null,
                 0.6 / scale,
             );
+            // effect clips of the animation, at the playhead
+            for (const p of fxPlayer.at(useAnimationStore.getState().frame))
+                drawEffect(ctx, p.sim, p.origin, p.tint);
             if (bonesRef.current) {
                 ctx.lineCap = "round";
                 for (const [bone, b] of scene.posed) {
@@ -269,13 +279,30 @@ function Preview() {
     return (
         <div
             ref={panel}
-            className="absolute z-10 top-2 flex flex-col rounded-lg border-2 border-[#ffd54f] bg-[#2e2c2c] overflow-hidden"
+            className="absolute z-10 top-2 flex flex-col rounded-lg border-2 border-[#ffd54f] bg-[#2e2c2c]"
             style={{
-                right: "calc(20vw + 0.5rem)",
-                width: "calc((80vw - 9.5rem) / 2)",
-                bottom: 266, // above the timeline
+                right: inspectorW + 8,
+                width: previewW,
+                top: previewTop,
+                bottom: collapsed ? 64 : timelineH + 16, // above the timeline
             }}
         >
+            <Resizer
+                edge="left"
+                onDrag={(dx) =>
+                    layout.set({
+                        previewW: clamp(previewW - dx, 200, window.innerWidth - 400),
+                    })
+                }
+            />
+            <Resizer
+                edge="top"
+                onDrag={(_, dy) =>
+                    layout.set({
+                        previewTop: clamp(previewTop + dy, 0, window.innerHeight - 300),
+                    })
+                }
+            />
             <div className="flex items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-xs text-white">
                 <span className="font-semibold flex-1">POSE</span>
                 <label className="flex items-center gap-1 text-[#b5b0b0]">

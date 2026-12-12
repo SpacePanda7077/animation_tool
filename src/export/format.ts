@@ -91,6 +91,137 @@ export type ExportIK = {
     pole?: string;
 };
 
+/** a named attachment point on a bone: put effects, weapons, etc. there */
+export type ExportPoint = {
+    /** unique among all points */
+    name: string;
+    /** the bone it is attached to */
+    bone: string;
+    /** in the bone's frame: x along the bone from its pivot, y across it (pixels) */
+    x: number;
+    y: number;
+    /** relative to the bone's rotation (radians) */
+    rotation: number;
+};
+
+/** something your game should react to at a moment of an animation */
+export type ExportEvent = {
+    frame: number;
+    /** frame / fps */
+    time: number;
+    name: string;
+    /** the three free parameters, left out when unused (0 / "") */
+    int?: number;
+    float?: number;
+    text?: string;
+    /** name of an attachment point (see `points`) the event happens at */
+    point?: string;
+};
+
+/**
+ * A particle effect your game recreates with its own particle system. Particles are random, so runs never look
+ * identical, but every field means the same everywhere: angles in DEGREES (0 = right, 90 = down), time in SECONDS,
+ * distances in pixels. See effects/effect.ts for the reference simulation and exactly how each field is used.
+ */
+export type ExportEffect = {
+    name: string;
+    /**
+     * "particles": use the particle fields. "trail": a ribbon following the emitter's path, fading out behind it.
+     * A trail uses `duration`, `blend`, `colorStart` / `colorEnd`, `alphaStart` / `alphaEnd` and the `trail*` fields only.
+     */
+    type: "particles" | "trail";
+    /** trail: seconds a point lives (the length of the tail) */
+    trailLife: number;
+    /** trail: width in px at the newest end ("swipe": the length of the edge) */
+    trailWidth: number;
+    /** trail: width at the oldest end as a fraction of `trailWidth` (0 = tapers to a point) */
+    trailWidthEnd: number;
+    /** trail: "ribbon" = a band centred on the path; "swipe" = an edge from the emitter, `trailWidth` px along the emitter's rotation */
+    trailStyle: "ribbon" | "swipe";
+    /** trail: add a point once the emitter moved this far (px) */
+    trailMinDist: number;
+    /** "burst": `count` particles at once. "stream": `rate` per second. */
+    mode: "burst" | "stream";
+    count: number;
+    rate: number;
+    /** stream: emits this long (0 = endless). burst: loop cycle length (0 = longest lifetime) */
+    duration: number;
+    loop: boolean;
+    maxParticles: number;
+    /** emitter shape: circle radius = shapeW, rect = shapeW x shapeH, line length = shapeW (across the emit direction) */
+    shape: "point" | "circle" | "rect" | "line";
+    shapeW: number;
+    shapeH: number;
+    /** centre of the emit cone and its total width */
+    angle: number;
+    spread: number;
+    /** start speed (px/s) and lifetime (s), random between min and max */
+    speedMin: number;
+    speedMax: number;
+    lifeMin: number;
+    lifeMax: number;
+    /** acceleration px/s^2 (+y = down) and drag: speed *= (1 - drag * dt) */
+    gravityX: number;
+    gravityY: number;
+    drag: number;
+    /** "world": particles stay where they were born. "local": they move with the emitter. */
+    space: "world" | "local";
+    particle: "circle" | "square" | "streak";
+    /** start size (px, streak = length), random between min and max; sizeEnd = fraction of it at the end of life */
+    sizeMin: number;
+    sizeMax: number;
+    sizeEnd: number;
+    /** "#rrggbb" at birth and at death, opacity at birth and at death (blended linearly over the life) */
+    colorStart: string;
+    colorEnd: string;
+    alphaStart: number;
+    alphaEnd: number;
+    blend: "normal" | "add";
+    /** start rotation (degrees) and spin (degrees/s), random between min and max */
+    rotMin: number;
+    rotMax: number;
+    spinMin: number;
+    spinMax: number;
+    faceVelocity: boolean;
+};
+
+/** an effect started by an animation */
+export type ExportFxClip = {
+    /** name of an entry of `effects` */
+    effect: string;
+    frame: number;
+    /** frame / fps */
+    time: number;
+    /** "world": fixed place (x / y are world pixels). "bone": a bone's pivot. "tip": the far end of a bone (pivot + `length` along its rotation). "point": an attachment point. */
+    kind: "world" | "bone" | "tip" | "point";
+    /** bone name or point name, missing for "world" */
+    target?: string;
+    /** offset from the target in the target's rotated frame (world axes for "world"), pixels */
+    x: number;
+    y: number;
+    scale: number;
+    /** radians, added to the target's rotation */
+    rotation: number;
+    /** "#rrggbb" to multiply onto the effect's colours, missing = none */
+    tint?: string;
+    /**
+     * Values that replace the effect's own for this clip only (effect field name -> value).
+     * Missing when there are none.
+     */
+    overrides?: Record<string, number | string>;
+    /**
+     * Keyed parameters, blended LINEARLY between keys (colours per channel, holding the first / last value outside
+     * them). Parameter name -> keys sorted by time. Names: `x`, `y`, `scale`, `rotation` (radians), `tint`, and any
+     * numeric or colour field of the effect (`rate`, `speedMax`, `colorStart`, ...). `frame` / `time` are counted from
+     * the START OF THE CLIP. Treat it like changing a live particle system: look and spawn values (speed, lifetime,
+     * size, colours, opacity, angle, spread, rate, shape) apply to particles born after the key; gravity and drag
+     * act on every living particle. Missing when nothing is keyed.
+     */
+    keys?: Record<string, { frame: number; time: number; value: number | string }[]>;
+    /** how long it plays, in frames. Stream: emits for this long. Burst: shown for this long, then cut. Missing = automatic (a stream uses its own duration, or runs until the animation ends; a burst lives out its particles). */
+    length?: number;
+};
+
 export type ExportKey = {
     frame: number;
     /** frame / fps */
@@ -117,6 +248,10 @@ export type ExportAnimation = {
     baked: boolean;
     /** keys per bone name, sorted by frame */
     bones: Record<string, ExportKey[]>;
+    /** events, sorted by frame (missing when there are none) */
+    events?: ExportEvent[];
+    /** effects this animation starts, sorted by frame (missing when there are none) */
+    effects?: ExportFxClip[];
 };
 
 export type ExportData = {
@@ -127,6 +262,10 @@ export type ExportData = {
     /** draw order, back to front */
     parts: ExportPart[];
     animations: Record<string, ExportAnimation>;
+    /** particle effects (missing when there are none) */
+    effects?: ExportEffect[];
+    /** attachment points (missing when there are none) */
+    points?: ExportPoint[];
     /** IK constraints (missing when the scene has none) */
     ik?: ExportIK[];
 };

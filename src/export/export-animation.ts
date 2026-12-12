@@ -4,6 +4,9 @@ import { Sprite } from "../game/game-components/objects/objetcs/Sprite";
 import { Mesh } from "../game/game-components/objects/objetcs/Mesh";
 import { IKConstraint } from "../game/game-components/ik";
 import { useObjectsStore } from "../store/object-store";
+import { useEffectsStore } from "../store/effects-store";
+import { PARAM_BY_KEY } from "../effects/clip";
+import type { FxClip } from "../game/game-components/animation";
 import { isDesktop, desktopSaveText } from "../platform/desktop";
 import {
     sample,
@@ -14,7 +17,11 @@ import type {
     ExportAnimation,
     ExportBone,
     ExportData,
+    ExportEffect,
+    ExportFxClip,
+    ExportEvent,
     ExportIK,
+    ExportPoint,
     ExportKey,
     ExportPart,
     ExportMeshVertex,
@@ -52,6 +59,33 @@ const round = (_: string, v: unknown) =>
 const hex = (n: number) => `#${(n & 0xffffff).toString(16).padStart(6, "0")}`;
 
 /** "Arm" -> "Arm" the first time, then "Arm 2", "Arm 3" ... */
+/** a clip's fixed overrides and keyed parameters, in export form (rotation in radians, times from the clip start) */
+function exportClipKeys(c: FxClip, fps: number) {
+    const overrides: Record<string, number | string> = {};
+    for (const [k, v] of Object.entries(c.overrides ?? {}))
+        if (PARAM_BY_KEY.get(k)?.scope === "effect") overrides[k] = v;
+    const keys: NonNullable<ExportFxClip["keys"]> = {};
+    for (const [k, list] of Object.entries(c.keys ?? {})) {
+        if (!list?.length || !PARAM_BY_KEY.has(k)) continue;
+        const name = k === "rot" ? "rotation" : k;
+        keys[name] = list
+            .slice()
+            .sort((a, b) => a.t - b.t)
+            .map((q) => ({
+                frame: q.t,
+                time: q.t / fps,
+                value:
+                    k === "rot" && typeof q.v === "number"
+                        ? (q.v * Math.PI) / 180
+                        : q.v,
+            }));
+    }
+    return {
+        ...(Object.keys(overrides).length ? { overrides } : {}),
+        ...(Object.keys(keys).length ? { keys } : {}),
+    };
+}
+
 function uniqueNames(names: string[], kind: string, warnings: string[]) {
     const used = new Set<string>();
     return names.map((name) => {
@@ -73,6 +107,8 @@ function buildOneAnimation(
     byId: Map<string, Bone>,
     bake: boolean,
     warnings: string[],
+    pointNames: Set<string> = new Set(),
+    effectNames: Map<string, string> = new Map(),
 ): { animation: ExportAnimation; keyCount: number } {
     const animBones: Record<string, ExportKey[]> = {};
     let keyCount = 0;
@@ -128,6 +164,74 @@ function buildOneAnimation(
             "An animation has no keyframes yet, so only the skeleton is exported for it.",
         );
 
+    const events: ExportEvent[] = (anim.events ?? [])
+        .slice()
+        .sort((a, b) => a.frame - b.frame)
+        .map((e) => {
+            const frame = Math.max(0, Math.min(anim.end, e.frame));
+            const out: ExportEvent = {
+                frame,
+                time: frame / anim.fps,
+                name: e.name,
+            };
+            if (e.int) out.int = e.int;
+            if (e.float) out.float = e.float;
+            if (e.text) out.text = e.text;
+            if (e.point) {
+                if (pointNames.has(e.point)) out.point = e.point;
+                else
+                    warnings.push(
+                        `Event "${e.name}" uses the point "${e.point}", which doesn't exist any more; it is exported without a point.`,
+                    );
+            }
+            return out;
+        });
+
+    const clips: ExportFxClip[] = [];
+    for (const c of (anim.fx ?? []).slice().sort((a, b) => a.frame - b.frame)) {
+        const effect = effectNames.get(c.effect);
+        if (!effect) {
+            warnings.push(
+                `An effect clip at frame ${c.frame} uses an effect that no longer exists; it was left out.`,
+            );
+            continue;
+        }
+        let target: string | undefined;
+        if (c.kind === "bone" || c.kind === "tip") {
+            const b = byId.get(c.target);
+            if (!b) {
+                warnings.push(
+                    `The effect "${effect}" at frame ${c.frame} follows a bone that no longer exists; it was left out.`,
+                );
+                continue;
+            }
+            target = boneNames.get(b);
+        } else if (c.kind === "point") {
+            if (!pointNames.has(c.target)) {
+                warnings.push(
+                    `The effect "${effect}" at frame ${c.frame} follows the point "${c.target}", which doesn't exist; it was left out.`,
+                );
+                continue;
+            }
+            target = c.target;
+        }
+        const frame = Math.max(0, Math.min(anim.end, c.frame));
+        clips.push({
+            effect,
+            frame,
+            time: frame / anim.fps,
+            kind: c.kind,
+            ...(target !== undefined ? { target } : {}),
+            x: c.x,
+            y: c.y,
+            scale: c.scale,
+            rotation: (c.rot * Math.PI) / 180,
+            ...(c.tint ? { tint: c.tint } : {}),
+            ...(c.length > 0 ? { length: c.length } : {}),
+            ...exportClipKeys(c, anim.fps),
+        });
+    }
+
     return {
         animation: {
             fps: anim.fps,
@@ -136,6 +240,8 @@ function buildOneAnimation(
             loop: anim.loop,
             baked: bake,
             bones: animBones,
+            ...(events.length ? { events } : {}),
+            ...(clips.length ? { effects: clips } : {}),
         },
         keyCount,
     };
@@ -157,6 +263,8 @@ export function buildExport(options: ExportOptions): ExportResult {
         end: store.end,
         loop: store.loop,
         tracks: store.tracks,
+        events: store.events,
+        fx: store.fx,
     };
     const allAnims = {
         ...store.animations,
@@ -335,6 +443,24 @@ export function buildExport(options: ExportOptions): ExportResult {
         ? [options.name.trim() || store.currentName]
         : Object.keys(allAnims);
 
+    const points: ExportPoint[] = [];
+    for (const b of ordered)
+        for (const p of b.points)
+            points.push({
+                name: p.name,
+                bone: boneNames.get(b)!,
+                x: p.x,
+                y: p.y,
+                rotation: p.rot,
+            });
+    const pointNames = new Set(points.map((p) => p.name));
+
+    const effectList = useEffectsStore.getState().effects;
+    const effects: ExportEffect[] = effectList.map(({ id: _id, ...e }) => ({ ...e }));
+    const effectNames = new Map<string, string>(
+        effectList.map((e) => [e.id, e.name] as [string, string]),
+    );
+
     const animations: Record<string, ExportAnimation> = {};
     let totalKeys = 0;
     let totalSeconds = 0;
@@ -348,6 +474,8 @@ export function buildExport(options: ExportOptions): ExportResult {
             byId,
             options.bake,
             warnings,
+            pointNames,
+            effectNames,
         );
         animations[animName] = animation;
         totalKeys += keyCount;
@@ -363,6 +491,8 @@ export function buildExport(options: ExportOptions): ExportResult {
         bones,
         parts,
         animations,
+        ...(points.length ? { points } : {}),
+        ...(effects.length ? { effects } : {}),
         ...(ik.length ? { ik } : {}),
     };
 

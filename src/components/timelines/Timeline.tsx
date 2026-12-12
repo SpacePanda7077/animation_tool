@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+import { IKConstraint } from "../../game/game-components/ik";
 import { useObjectsStore } from "../../store/object-store";
 import {
     animation,
@@ -11,11 +12,28 @@ import {
 import { EventBus } from "../../game/EventBus";
 import ExportDialog from "./ExportDialog";
 import { useViewStore } from "../../store/view-store";
+import { clamp, useLayoutStore } from "../../store/layout-store";
+import Resizer from "../Resizer";
+import ClipParams from "./ClipParams";
+import { FX_PARAMS } from "../../effects/clip";
+import { useEffectsStore } from "../../store/effects-store";
+
+/** what a timeline row needs: a bone, or an IK standing in for one */
+type Row = {
+    id: string;
+    name: string;
+    icon?: string;
+    isActive: boolean;
+    isSelected: boolean;
+    select: () => void;
+};
 
 const NAME_W = 150; // width of the bone names column
 const PAD = 14; // space left / right of the frame range
 const ROW_H = 26;
 const RULER_H = 26;
+const EVENT_H = 24;
+const FX_H = 24;
 
 /** vertical tick for every frame, drawn with a gradient so 2000 frames cost nothing */
 const ticks = (ppf: number, color: string) => ({
@@ -40,7 +58,53 @@ export default function Timeline() {
         clip,
         flipMode,
         notice,
+        events,
+        selectedEvent,
+        fired,
+        fx,
+        selectedFx,
     } = useAnimationStore();
+    const effectList = useEffectsStore((s) => s.effects);
+    const [fxDrag, setFxDrag] = useState<{ id: string; frame: number; lane: number } | null>(
+        null,
+    );
+    const selFx = fx.find((c) => c.id === selectedFx) ?? null;
+    const [evDrag, setEvDrag] = useState<{ id: string; frame: number } | null>(
+        null,
+    );
+    const [, setFlash] = useState(0);
+    // the "fired" label disappears by itself
+    useEffect(() => {
+        if (!fired) return;
+        const t = setTimeout(() => setFlash((n) => n + 1), 700);
+        return () => clearTimeout(t);
+    }, [fired]);
+    const firedText =
+        fired && performance.now() - fired.at < 650 ? fired.text : "";
+    const [fxPanel, setFxPanel] = useState(false);
+    const fxStart = useRef<{ x: number; y: number; frame: number; lane: number } | null>(null);
+    const [fxLen, setFxLen] = useState<{ id: string; len: number } | null>(null);
+    const lenStart = useRef<{ x: number; len: number } | null>(null);
+    /** how many frames a clip covers on the timeline (its set duration, or what the effect would take by itself) */
+    const extentOf = (c: (typeof fx)[number]) => {
+        if (c.length > 0) return c.length;
+        const def = effectList.find((e) => e.id === c.effect);
+        if (!def) return 1;
+        if (def.type !== "trail" && def.mode === "burst")
+            return Math.max(1, Math.round(def.lifeMax * fps));
+        return def.duration > 0
+            ? Math.max(1, Math.round(def.duration * fps))
+            : Math.max(1, end - c.frame);
+    };
+    // CapCut-style lanes: one row per lane, plus an empty one to drop a clip onto
+    const laneCount = Math.max(
+        2,
+        fx.reduce((m, c) => Math.max(m, (c.lane ?? 0) + 2), 0),
+        fxDrag ? fxDrag.lane + 2 : 0,
+    );
+    const allBones = [...Bone.all].filter((b) => b.alive);
+    const selEv = events.find((e) => e.id === selectedEvent) ?? null;
+    const pointNames = [...Bone.all].flatMap((b) => b.points.map((p) => p.name));
     const [box, setBox] = useState<{
         x1: number;
         y1: number;
@@ -50,7 +114,11 @@ export default function Timeline() {
 
     const [ppf, setPpf] = useState(14); // pixels per frame (Ctrl + wheel to zoom)
     const [dragDelta, setDragDelta] = useState(0);
-    const [collapsed, setCollapsed] = useState(false);
+    const ppfRef = useRef(14);
+    ppfRef.current = ppf;
+    const collapsed = useViewStore((s) => s.timelineCollapsed);
+    const setCollapsed = (f: (c: boolean) => boolean) =>
+        useViewStore.getState().setTimelineCollapsed(f(collapsed));
     const [exporting, setExporting] = useState(false);
     const [renaming, setRenaming] = useState(false);
     const [renameValue, setRenameValue] = useState("");
@@ -58,42 +126,50 @@ export default function Timeline() {
     const animNames = Object.keys(animations);
     // pose mode, or the split view's pose side
     const split = useViewStore((s) => s.split);
+    const layout = useLayoutStore();
+    const { inspectorW, timelineH } = layout;
     const posing = mode === "pose" || split;
     const cur = Math.round(frame);
     const scrollRef = useRef<HTMLDivElement>(null);
     const rulerRef = useRef<HTMLDivElement>(null);
     const scrubbing = useRef(false);
     const keyDrag = useRef<{ startX: number } | null>(null);
+    const grabbing = useRef(false);
 
-    /** press on empty track space: a plain click selects the bone, dragging draws a box that selects keys */
-    const startBox = (e: React.PointerEvent, bone: Bone) => {
+    /**
+     * press on empty track space: a plain click selects the bone, dragging draws a box that selects keys.
+     * The box is anchored to the track content, so scrolling while dragging grows it instead of dropping the
+     * keys that scrolled away; the selection follows the box live.
+     */
+    const startBox = (e: React.PointerEvent, bone: Row) => {
         if (e.button !== 0) return;
         const add = e.shiftKey;
+        const scroller = scrollRef.current;
+        const sl0 = scroller?.scrollLeft ?? 0;
+        const st0 = scroller?.scrollTop ?? 0;
         const sx = e.clientX;
         const sy = e.clientY;
+        let px = sx;
+        let py = sy;
         let active = false;
+        const base = add ? [...useAnimationStore.getState().selected] : [];
         if (!add) {
             bone.select();
             animation.clearSelection();
         }
         if (!posing) return;
-        const move = (ev: PointerEvent) => {
-            if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4)
-                return;
-            active = true;
-            setBox({ x1: sx, y1: sy, x2: ev.clientX, y2: ev.clientY });
-        };
-        const up = (ev: PointerEvent) => {
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", up);
-            setBox(null);
+        const update = () => {
             if (!active) return;
-            const l = Math.min(sx, ev.clientX);
-            const r = Math.max(sx, ev.clientX);
-            const t = Math.min(sy, ev.clientY);
-            const b = Math.max(sy, ev.clientY);
-            const ids: string[] = [];
-            scrollRef.current
+            // the start corner in screen space for the current scroll
+            const x1 = sx + sl0 - (scroller?.scrollLeft ?? 0);
+            const y1 = sy + st0 - (scroller?.scrollTop ?? 0);
+            setBox({ x1, y1, x2: px, y2: py });
+            const l = Math.min(x1, px);
+            const r = Math.max(x1, px);
+            const t = Math.min(y1, py);
+            const b = Math.max(y1, py);
+            const ids = [...base];
+            scroller
                 ?.querySelectorAll<HTMLElement>("[data-key]")
                 .forEach((el) => {
                     const q = el.getBoundingClientRect();
@@ -105,11 +181,76 @@ export default function Timeline() {
                     )
                         ids.push(el.dataset.key!);
                 });
-            animation.selectKeys(ids, add);
+            animation.selectKeys(ids, false);
+        };
+        const move = (ev: PointerEvent) => {
+            px = ev.clientX;
+            py = ev.clientY;
+            if (!active && Math.hypot(px - sx, py - sy) < 4) return;
+            active = true;
+            update();
+        };
+        const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            scroller?.removeEventListener("scroll", update);
+            setBox(null);
         };
         window.addEventListener("pointermove", move);
         window.addEventListener("pointerup", up);
+        scroller?.addEventListener("scroll", update);
     };
+
+    // G: grab the selected keys and move them with the mouse (click / Enter = drop, Esc / right click = cancel)
+    const mouseX = useRef(0);
+    useEffect(() => {
+        const track = (e: PointerEvent) => (mouseX.current = e.clientX);
+        window.addEventListener("pointermove", track);
+        return () => window.removeEventListener("pointermove", track);
+    }, []);
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.code !== "KeyG" || e.ctrlKey || e.metaKey || e.altKey) return;
+            const t = e.target as HTMLElement | null;
+            if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+            if (!posing || grabbing.current) return;
+            if (useAnimationStore.getState().selected.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            grabbing.current = true;
+            const startX = mouseX.current;
+            let d = 0;
+            const move = (ev: PointerEvent) => {
+                d = Math.round((ev.clientX - startX) / ppfRef.current);
+                setDragDelta(d);
+            };
+            const end = (apply: boolean) => {
+                grabbing.current = false;
+                window.removeEventListener("pointermove", move);
+                window.removeEventListener("pointerdown", click, true);
+                window.removeEventListener("keydown", keys, true);
+                setDragDelta(0);
+                if (apply && d) animation.moveSelected(d);
+            };
+            const click = (ev: PointerEvent) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                end(ev.button === 0);
+            };
+            const keys = (ev: KeyboardEvent) => {
+                if (ev.code === "Escape") end(false);
+                else if (ev.code === "Enter") end(true);
+                else return;
+                ev.preventDefault();
+                ev.stopPropagation();
+            };
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerdown", click, true);
+            window.addEventListener("keydown", keys, true);
+        };
+        window.addEventListener("keydown", onKey, true);
+        return () => window.removeEventListener("keydown", onKey, true);
+    }, [posing]);
 
     // Ctrl + wheel = zoom (needs a non-passive listener to stop the page from zooming)
     useEffect(() => {
@@ -139,7 +280,7 @@ export default function Timeline() {
     const bones = objects.filter(
         (o): o is Bone => o instanceof Bone && o.alive,
     );
-    const rows: { bone: Bone; depth: number }[] = [];
+    const rows: { bone: Row; depth: number }[] = [];
     const walk = (b: Bone, depth: number) => {
         rows.push({ bone: b, depth });
         b.children.filter((c) => c.alive).forEach((c) => walk(c, depth + 1));
@@ -148,6 +289,24 @@ export default function Timeline() {
         .reverse()
         .filter((b) => !b.parent)
         .forEach((b) => walk(b, 0));
+    // one row per IK: its keys move the target and the pole
+    for (const c of IKConstraint.all) {
+        rows.push({
+            depth: 0,
+            bone: {
+                id: c.id,
+                name: `${c.name} (IK)`,
+                icon: "🎯",
+                get isActive() {
+                    return useObjectsStore.getState().selectedIK?.ik === c;
+                },
+                get isSelected() {
+                    return useObjectsStore.getState().selectedIK?.ik === c;
+                },
+                select: () => c.select("target"),
+            },
+        });
+    }
 
     const selectedSet = new Set(selected);
     const firstSel = selected.length ? parseSel(selected[0]) : null;
@@ -178,11 +337,25 @@ export default function Timeline() {
     return (
         <div
             className="absolute bottom-2 z-10"
-            style={{ left: "8.5rem", right: "calc(20vw + 0.5rem)" }}
+            style={{ left: "8.5rem", right: inspectorW + 8 }}
         >
+            {!collapsed && (
+                <Resizer
+                    edge="top"
+                    onDrag={(_, dy) =>
+                        layout.set({
+                            timelineH: clamp(
+                                timelineH - dy,
+                                120,
+                                window.innerHeight - 120,
+                            ),
+                        })
+                    }
+                />
+            )}
             <div
                 className="bg-[#2e2c2c] rounded-lg border-2 border-[#878080] flex flex-col overflow-hidden"
-                style={{ height: collapsed ? "auto" : 250 }}
+                style={{ height: collapsed ? "auto" : timelineH }}
             >
                 {/* ---------- controls ---------- */}
                 <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-sm">
@@ -450,6 +623,259 @@ export default function Timeline() {
 
                 </div>
 
+                {/* ---------- selected event ---------- */}
+                {!collapsed && selEv && (
+                    <div className="flex flex-wrap items-center gap-2 px-2 py-1 border-b border-[#5a5555] bg-[#2a2828] text-xs text-[#b5b0b0]">
+                        <span className="text-[#4fc3f7]">⚑ Event</span>
+                        <EvText
+                            label="Name"
+                            width={110}
+                            value={selEv.name}
+                            onCommit={(v) =>
+                                animation.updateEvent(selEv.id, { name: v })
+                            }
+                        />
+                        <EvText
+                            label="Frame"
+                            width={48}
+                            value={String(selEv.frame)}
+                            onCommit={(v) => {
+                                const n = parseFloat(v);
+                                if (Number.isFinite(n))
+                                    animation.updateEvent(selEv.id, {
+                                        frame: n,
+                                    });
+                            }}
+                        />
+                        <EvText
+                            label="Int"
+                            width={48}
+                            value={String(selEv.int)}
+                            onCommit={(v) => {
+                                const n = parseInt(v, 10);
+                                if (Number.isFinite(n))
+                                    animation.updateEvent(selEv.id, { int: n });
+                            }}
+                        />
+                        <EvText
+                            label="Float"
+                            width={56}
+                            value={String(selEv.float)}
+                            onCommit={(v) => {
+                                const n = parseFloat(v);
+                                if (Number.isFinite(n))
+                                    animation.updateEvent(selEv.id, {
+                                        float: n,
+                                    });
+                            }}
+                        />
+                        <EvText
+                            label="Text"
+                            width={110}
+                            value={selEv.text}
+                            allowEmpty
+                            onCommit={(v) =>
+                                animation.updateEvent(selEv.id, { text: v })
+                            }
+                        />
+                        <label className="flex items-center gap-1">
+                            Point
+                            <select
+                                value={selEv.point}
+                                onChange={(e) =>
+                                    animation.updateEvent(selEv.id, {
+                                        point: e.target.value,
+                                    })
+                                }
+                                onKeyDown={(e) => e.stopPropagation()}
+                                className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-0.5 border border-[#5a5555]"
+                            >
+                                <option value="">none</option>
+                                {selEv.point &&
+                                    !pointNames.includes(selEv.point) && (
+                                        <option value={selEv.point}>
+                                            {selEv.point} (missing)
+                                        </option>
+                                    )}
+                                {pointNames.map((n) => (
+                                    <option key={n} value={n}>
+                                        {n}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <button
+                            className="text-[#e57373] px-1"
+                            title="Delete the event (Delete)"
+                            onClick={() => animation.deleteEvent(selEv.id)}
+                        >
+                            ✕
+                        </button>
+                    </div>
+                )}
+
+                {/* ---------- selected effect clip ---------- */}
+                {!collapsed && selFx && (
+                    <div className="flex flex-wrap items-center gap-2 px-2 py-1 border-b border-[#5a5555] bg-[#2a2828] text-xs text-[#b5b0b0]">
+                        <span className="text-[#ff9800]">✦ Effect</span>
+                        <select
+                            value={selFx.effect}
+                            onChange={(e) =>
+                                animation.updateFx(selFx.id, {
+                                    effect: e.target.value,
+                                })
+                            }
+                            onKeyDown={(e) => e.stopPropagation()}
+                            className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-0.5 border border-[#5a5555]"
+                        >
+                            {!effectList.some((e) => e.id === selFx.effect) && (
+                                <option value={selFx.effect}>(deleted)</option>
+                            )}
+                            {effectList.map((e) => (
+                                <option key={e.id} value={e.id}>
+                                    {e.name}
+                                </option>
+                            ))}
+                        </select>
+                        <EvText
+                            label="Frame"
+                            width={44}
+                            value={String(selFx.frame)}
+                            onCommit={(v) => {
+                                const n = parseFloat(v);
+                                if (Number.isFinite(n))
+                                    animation.updateFx(selFx.id, { frame: n });
+                            }}
+                        />
+                        <label
+                            className="flex items-center gap-1"
+                            title="What the effect sticks to while the animation plays"
+                        >
+                            Attach to
+                            <select
+                                value={
+                                    selFx.kind === "world"
+                                        ? "world"
+                                        : `${selFx.kind}:${selFx.target}`
+                                }
+                                onChange={(e) => {
+                                    const v = e.target.value;
+                                    if (v === "world")
+                                        animation.updateFx(selFx.id, {
+                                            kind: "world",
+                                            target: "",
+                                        });
+                                    else {
+                                        const i = v.indexOf(":");
+                                        animation.updateFx(selFx.id, {
+                                            kind: v.slice(0, i) as "bone" | "tip" | "point",
+                                            target: v.slice(i + 1),
+                                        });
+                                    }
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-0.5 border border-[#5a5555] max-w-[170px]"
+                            >
+                                <option value="world">Nothing (fixed in the world)</option>
+                                <optgroup label="Bone (pivot)">
+                                    {allBones.map((b) => (
+                                        <option key={b.id} value={`bone:${b.id}`}>
+                                            {b.name}
+                                        </option>
+                                    ))}
+                                </optgroup>
+                                <optgroup label="Bone tip">
+                                    {allBones.map((b) => (
+                                        <option key={b.id} value={`tip:${b.id}`}>
+                                            {b.name} (tip)
+                                        </option>
+                                    ))}
+                                </optgroup>
+                                <optgroup label="Points">
+                                    {pointNames.length === 0 && (
+                                        <option disabled value="">
+                                            (no points yet: add one in the bone's Inspector)
+                                        </option>
+                                    )}
+                                    {pointNames.map((n) => (
+                                        <option key={n} value={`point:${n}`}>
+                                            {n}
+                                        </option>
+                                    ))}
+                                </optgroup>
+                            </select>
+                        </label>
+                        {(
+                            [
+                                ["X", "x", 44],
+                                ["Y", "y", 44],
+                                ["Scale", "scale", 44],
+                                ["Rot °", "rot", 44],
+                                ["Duration (frames)", "length", 44],
+                            ] as const
+                        ).map(([label, key, width]) => (
+                            <EvText
+                                key={key}
+                                label={label}
+                                width={width}
+                                value={String(selFx[key])}
+                                onCommit={(v) => {
+                                    const n = parseFloat(v);
+                                    if (Number.isFinite(n))
+                                        animation.updateFx(selFx.id, {
+                                            [key]: key === "scale" ? Math.max(0.01, n) : n,
+                                        });
+                                }}
+                            />
+                        ))}
+                        <label
+                            className="flex items-center gap-1"
+                            title="Multiplied onto the effect's colours"
+                        >
+                            Tint
+                            <input
+                                type="color"
+                                value={selFx.tint || "#ffffff"}
+                                onChange={(e) =>
+                                    animation.updateFx(selFx.id, {
+                                        tint: e.target.value,
+                                    })
+                                }
+                                className="w-6 h-5 bg-transparent p-0 border-0"
+                            />
+                            {selFx.tint && (
+                                <button
+                                    className="text-[#b5b0b0]"
+                                    title="No tint"
+                                    onClick={() =>
+                                        animation.updateFx(selFx.id, {
+                                            tint: "",
+                                        })
+                                    }
+                                >
+                                    ✕
+                                </button>
+                            )}
+                        </label>
+                        <button
+                            className={`rounded px-2 py-0.5 ${fxPanel ? "bg-[#ffd54f] text-black" : "bg-[#3a3535] text-white"}`}
+                            title="Key any parameter of the effect over the clip's time (speed, colour, rate, size...)"
+                            onClick={() => setFxPanel((v) => !v)}
+                        >
+                            ◆ Animate
+                        </button>
+                        <button
+                            className="text-[#e57373] px-1"
+                            title="Delete the clip (Delete)"
+                            onClick={() => animation.deleteFx(selFx.id)}
+                        >
+                            ✕
+                        </button>
+                    </div>
+                )}
+
+                {fxPanel && selFx && <ClipParams onClose={() => setFxPanel(false)} />}
+
                 {/* ---------- tracks ---------- */}
                 {!collapsed && (
                     <div
@@ -536,6 +962,358 @@ export default function Timeline() {
                                 </div>
                             </div>
 
+                            {/* events */}
+                            <div
+                                className="flex border-b border-[#3a3737]"
+                                style={{ height: EVENT_H }}
+                            >
+                                <div
+                                    className="sticky left-0 z-10 bg-[#2e2c2c] border-r border-[#5a5555] text-xs text-[#4fc3f7] flex items-center justify-between px-2"
+                                    style={{ width: NAME_W }}
+                                >
+                                    <span className="truncate">
+                                        ⚑ {firedText || "Events"}
+                                    </span>
+                                    <button
+                                        className="text-[11px] rounded bg-[#3a3535] px-1.5 text-white disabled:opacity-40"
+                                        title="Add an event on the playhead"
+                                        disabled={!posing}
+                                        onClick={() => animation.addEvent()}
+                                    >
+                                        +
+                                    </button>
+                                </div>
+                                <div
+                                    className="relative"
+                                    style={{
+                                        width: areaW,
+                                        ...(ppf >= 6
+                                            ? ticks(ppf, "#363333")
+                                            : {}),
+                                    }}
+                                    onPointerDown={(e) => {
+                                        if (e.target === e.currentTarget)
+                                            animation.selectEvent(null);
+                                    }}
+                                    onDoubleClick={(e) => {
+                                        if (!posing) return;
+                                        if (e.target !== e.currentTarget) return;
+                                        animation.addEvent(
+                                            frameAt(e.clientX, e.currentTarget),
+                                        );
+                                    }}
+                                >
+                                    {events.map((ev) => {
+                                        const f =
+                                            evDrag?.id === ev.id
+                                                ? evDrag.frame
+                                                : ev.frame;
+                                        const on = ev.id === selectedEvent;
+                                        return (
+                                            <div
+                                                key={ev.id}
+                                                title={`${ev.name} · frame ${ev.frame}`}
+                                                className={[
+                                                    "absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-[7] flex items-center gap-0.5 text-[10px] leading-none whitespace-nowrap select-none",
+                                                    posing
+                                                        ? "cursor-grab"
+                                                        : "",
+                                                    on
+                                                        ? "text-[#ffd54f]"
+                                                        : "text-[#4fc3f7]",
+                                                ].join(" ")}
+                                                style={{
+                                                    left: PAD + f * ppf,
+                                                }}
+                                                onPointerDown={(e) => {
+                                                    if (e.button !== 0) return;
+                                                    e.stopPropagation();
+                                                    animation.selectEvent(
+                                                        ev.id,
+                                                    );
+                                                    if (!posing) return;
+                                                    const lane = e.currentTarget
+                                                        .parentElement!;
+                                                    e.currentTarget.setPointerCapture(
+                                                        e.pointerId,
+                                                    );
+                                                    setEvDrag({
+                                                        id: ev.id,
+                                                        frame: ev.frame,
+                                                    });
+                                                    (
+                                                        e.currentTarget as HTMLElement & {
+                                                            _lane?: HTMLElement;
+                                                        }
+                                                    )._lane = lane;
+                                                }}
+                                                onPointerMove={(e) => {
+                                                    const lane = (
+                                                        e.currentTarget as HTMLElement & {
+                                                            _lane?: HTMLElement;
+                                                        }
+                                                    )._lane;
+                                                    if (!evDrag || !lane) return;
+                                                    setEvDrag({
+                                                        id: ev.id,
+                                                        frame: Math.max(
+                                                            0,
+                                                            Math.min(
+                                                                end,
+                                                                frameAt(
+                                                                    e.clientX,
+                                                                    lane,
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    });
+                                                }}
+                                                onPointerUp={(e) => {
+                                                    (
+                                                        e.currentTarget as HTMLElement & {
+                                                            _lane?: HTMLElement;
+                                                        }
+                                                    )._lane = undefined;
+                                                    if (
+                                                        evDrag &&
+                                                        evDrag.id === ev.id &&
+                                                        evDrag.frame !==
+                                                            ev.frame
+                                                    )
+                                                        animation.updateEvent(
+                                                            ev.id,
+                                                            {
+                                                                frame: evDrag.frame,
+                                                            },
+                                                        );
+                                                    setEvDrag(null);
+                                                }}
+                                            >
+                                                <span>⚑</span>
+                                                <span>{ev.name}</span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* effect clips */}
+                            <div
+                                className="flex border-b border-[#3a3737]"
+                                style={{ height: FX_H * laneCount }}
+                            >
+                                <div
+                                    className="sticky left-0 z-10 bg-[#2e2c2c] border-r border-[#5a5555] text-xs text-[#ff9800] flex items-start justify-between px-2"
+                                    style={{ width: NAME_W, paddingTop: (FX_H - 16) / 2 }}
+                                >
+                                    <span className="truncate">✦ Effects ({laneCount - 1} lanes)</span>
+                                    <button
+                                        className="text-[11px] rounded bg-[#3a3535] px-1.5 text-white disabled:opacity-40"
+                                        title="Start an effect on the playhead (it follows the selected bone)"
+                                        disabled={!posing}
+                                        onClick={() => animation.addFx()}
+                                    >
+                                        +
+                                    </button>
+                                </div>
+                                <div
+                                    className="relative"
+                                    style={{
+                                        width: areaW,
+                                        backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${FX_H - 1}px, #3a3737 ${FX_H - 1}px, #3a3737 ${FX_H}px)`,
+                                    }}
+                                    onPointerDown={(e) => {
+                                        if (e.target === e.currentTarget)
+                                            animation.selectFx(null);
+                                    }}
+                                    onDoubleClick={(e) => {
+                                        if (!posing) return;
+                                        if (e.target !== e.currentTarget) return;
+                                        const r = e.currentTarget.getBoundingClientRect();
+                                        animation.addFx(
+                                            frameAt(e.clientX, e.currentTarget),
+                                            undefined,
+                                            Math.floor((e.clientY - r.top) / FX_H),
+                                        );
+                                    }}
+                                >
+                                    {fx.map((c) => {
+                                        const f =
+                                            fxDrag?.id === c.id
+                                                ? fxDrag.frame
+                                                : c.frame;
+                                        const lane =
+                                            fxDrag?.id === c.id
+                                                ? fxDrag.lane
+                                                : (c.lane ?? 0);
+                                        const on = c.id === selectedFx;
+                                        const name =
+                                            effectList.find(
+                                                (e) => e.id === c.effect,
+                                            )?.name ?? "(deleted)";
+                                        return (
+                                            <div
+                                                key={c.id}
+                                                title={`${name} · frame ${c.frame}`}
+                                                className={[
+                                                    "absolute -translate-y-1/2 z-[7] flex items-center gap-0.5 text-[10px] leading-none whitespace-nowrap select-none rounded-sm px-1 py-0.5 border",
+                                                    posing ? "cursor-grab" : "",
+                                                    on
+                                                        ? "bg-[#ffd54f] text-black border-white"
+                                                        : "bg-[#ff9800]/30 text-[#ffcc80] border-[#ff9800]",
+                                                ].join(" ")}
+                                                style={{
+                                                    left: PAD + f * ppf,
+                                                    top: lane * FX_H + FX_H / 2,
+                                                    width: Math.max(
+                                                        18,
+                                                        (fxLen?.id === c.id
+                                                            ? fxLen.len
+                                                            : extentOf(c)) * ppf,
+                                                    ),
+                                                    opacity: c.length > 0 ? 1 : 0.8,
+                                                }}
+                                                onPointerDown={(e) => {
+                                                    if (e.button !== 0) return;
+                                                    e.stopPropagation();
+                                                    animation.selectFx(c.id);
+                                                    if (!posing) return;
+                                                    e.currentTarget.setPointerCapture(
+                                                        e.pointerId,
+                                                    );
+                                                    setFxDrag({
+                                                        id: c.id,
+                                                        frame: c.frame,
+                                                        lane: c.lane ?? 0,
+                                                    });
+                                                    fxStart.current = {
+                                                        x: e.clientX,
+                                                        y: e.clientY,
+                                                        frame: c.frame,
+                                                        lane: c.lane ?? 0,
+                                                    };
+                                                }}
+                                                onPointerMove={(e) => {
+                                                    if (!fxDrag || !fxStart.current)
+                                                        return;
+                                                    setFxDrag({
+                                                        id: c.id,
+                                                        lane: Math.max(
+                                                            0,
+                                                            fxStart.current.lane +
+                                                                Math.round(
+                                                                    (e.clientY -
+                                                                        fxStart.current.y) /
+                                                                        FX_H,
+                                                                ),
+                                                        ),
+                                                        frame: Math.max(
+                                                            0,
+                                                            Math.min(
+                                                                end,
+                                                                fxStart.current.frame +
+                                                                    Math.round(
+                                                                        (e.clientX -
+                                                                            fxStart
+                                                                                .current
+                                                                                .x) /
+                                                                            ppf,
+                                                                    ),
+                                                            ),
+                                                        ),
+                                                    });
+                                                }}
+                                                onPointerUp={() => {
+                                                    if (
+                                                        fxDrag &&
+                                                        fxDrag.id === c.id &&
+                                                        (fxDrag.frame !== c.frame ||
+                                                            fxDrag.lane !== (c.lane ?? 0))
+                                                    )
+                                                        animation.updateFx(c.id, {
+                                                            frame: fxDrag.frame,
+                                                            lane: fxDrag.lane,
+                                                        });
+                                                    setFxDrag(null);
+                                                    fxStart.current = null;
+                                                }}
+                                            >
+                                                <span className="truncate pr-2">
+                                                    ✦ {name}
+                                                </span>
+                                                {/* keys of this clip */}
+                                                {[
+                                                    ...new Set(
+                                                        FX_PARAMS.flatMap((p) =>
+                                                            (c.keys?.[p.key] ?? []).map(
+                                                                (k) => k.t,
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ].map((kt) => (
+                                                    <div
+                                                        key={kt}
+                                                        className="absolute bottom-0 w-1.5 h-1.5 bg-white border border-black rotate-45 pointer-events-none"
+                                                        style={{
+                                                            left: kt * ppf - 3,
+                                                        }}
+                                                    />
+                                                ))}
+                                                {/* drag the right edge to set how long it plays */}
+                                                {posing && (
+                                                    <div
+                                                        title="Drag to set the duration"
+                                                        className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize bg-white/30 hover:bg-white/60"
+                                                        onPointerDown={(e) => {
+                                                            if (e.button !== 0) return;
+                                                            e.stopPropagation();
+                                                            animation.selectFx(c.id);
+                                                            e.currentTarget.setPointerCapture(
+                                                                e.pointerId,
+                                                            );
+                                                            const len = extentOf(c);
+                                                            lenStart.current = {
+                                                                x: e.clientX,
+                                                                len,
+                                                            };
+                                                            setFxLen({ id: c.id, len });
+                                                        }}
+                                                        onPointerMove={(e) => {
+                                                            const st = lenStart.current;
+                                                            if (!st) return;
+                                                            setFxLen({
+                                                                id: c.id,
+                                                                len: Math.max(
+                                                                    1,
+                                                                    st.len +
+                                                                        Math.round(
+                                                                            (e.clientX -
+                                                                                st.x) /
+                                                                                ppf,
+                                                                        ),
+                                                                ),
+                                                            });
+                                                        }}
+                                                        onPointerUp={() => {
+                                                            if (
+                                                                fxLen &&
+                                                                fxLen.id === c.id
+                                                            )
+                                                                animation.updateFx(
+                                                                    c.id,
+                                                                    { length: fxLen.len },
+                                                                );
+                                                            lenStart.current = null;
+                                                            setFxLen(null);
+                                                        }}
+                                                    />
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
                             {/* one row per bone */}
                             {rows.length === 0 && (
                                 <div
@@ -571,7 +1349,7 @@ export default function Timeline() {
                                             onClick={() => bone.select()}
                                         >
                                             <span className="mr-1 text-[#878080]">
-                                                🦴
+                                                {bone.icon ?? "🦴"}
                                             </span>
                                             <span className="truncate">
                                                 {bone.name}
@@ -825,6 +1603,57 @@ function IntField({
                     e.stopPropagation(); // typed keys must not reach Phaser (I, E, Space ...)
                 }}
                 className="w-12 bg-[#1f1d1d] text-white rounded px-1.5 py-0.5 border border-[#5a5555] focus:border-[#ffd54f] outline-none disabled:opacity-40"
+            />
+        </label>
+    );
+}
+
+/** small text box for the event bar: Enter / click away applies, Esc cancels */
+function EvText({
+    label,
+    value,
+    width,
+    onCommit,
+    allowEmpty,
+}: {
+    label: string;
+    value: string;
+    width: number;
+    onCommit: (v: string) => void;
+    allowEmpty?: boolean;
+}) {
+    const [text, setText] = useState(value);
+    const editing = useRef(false);
+    const cancelled = useRef(false);
+    useEffect(() => {
+        if (!editing.current) setText(value);
+    });
+    return (
+        <label className="flex items-center gap-1">
+            {label}
+            <input
+                value={text}
+                spellCheck={false}
+                style={{ width }}
+                className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-0.5 border border-[#5a5555]"
+                onChange={(e) => setText(e.target.value)}
+                onFocus={() => (editing.current = true)}
+                onBlur={() => {
+                    editing.current = false;
+                    if (cancelled.current) {
+                        cancelled.current = false;
+                        setText(value);
+                    } else if (allowEmpty || text.trim()) onCommit(text);
+                    else setText(value);
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") {
+                        cancelled.current = true;
+                        e.currentTarget.blur();
+                    }
+                    e.stopPropagation();
+                }}
             />
         </label>
     );

@@ -62,3 +62,20 @@ export async function desktopOpenText(): Promise<
     const text = await readTextFile(picked);
     return { path: picked, name: baseName(picked), text };
 }
+
+/** Write binary data (PNG, zip...) with a native "Save As" dialog. null = cancelled. */
+export async function desktopSaveBytes(
+    bytes: Uint8Array,
+    suggestedName: string,
+): Promise<DesktopFile | null> {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const { writeFile } = await import("@tauri-apps/plugin-fs");
+    const ext = suggestedName.split(".").pop() ?? "";
+    const target = await save({
+        defaultPath: suggestedName,
+        filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [],
+    });
+    if (!target) return null;
+    await writeFile(target, bytes);
+    return { path: target, name: baseName(target) };
+}

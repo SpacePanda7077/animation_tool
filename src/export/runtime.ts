@@ -6,7 +6,14 @@
  *
  * It follows the editor exactly: same blending, same hierarchy maths.
  */
-import type { ExportAnimation, ExportData, ExportKey } from "./format";
+import type {
+    ExportAnimation,
+    ExportData,
+    ExportEvent,
+    ExportFxClip,
+    ExportIK,
+    ExportKey,
+} from "./format";
 
 export type PoseDelta = { rotation: number; x: number; y: number };
 
@@ -165,6 +172,33 @@ export type SolvedPose = {
     parts: SolvedPart[];
 };
 
+/** where to put an IK constraint's target (world pixels); `weight` 0..1 blends from the animation (default 1) */
+export type IKInput = { x: number; y: number; weight?: number };
+
+/** two bones reaching for a point; the joint bends to `bend` (1 / -1, the side of the root -> target line). Same as the editor. */
+export function solve2Bone(
+    rootX: number,
+    rootY: number,
+    lenA: number,
+    lenB: number,
+    targetX: number,
+    targetY: number,
+    bend: 1 | -1,
+): { angleA: number; angleB: number } | null {
+    const dx = targetX - rootX;
+    const dy = targetY - rootY;
+    let dist = Math.hypot(dx, dy);
+    dist = Math.min(dist, lenA + lenB - 1e-4);
+    dist = Math.max(dist, Math.abs(lenA - lenB) + 1e-4);
+    if (dist < 1e-6 || lenA < 1e-6) return null;
+    const cos = (lenA * lenA + dist * dist - lenB * lenB) / (2 * lenA * dist);
+    const mid = Math.acos(Math.max(-1, Math.min(1, cos)));
+    const angleA = Math.atan2(dy, dx) + bend * mid;
+    const mx = rootX + Math.cos(angleA) * lenA;
+    const my = rootY + Math.sin(angleA) * lenA;
+    return { angleA, angleB: Math.atan2(targetY - my, targetX - mx) };
+}
+
 /**
  * World transforms of every bone and part at `frame`.
  * Pass animationName = null for the setup pose.
@@ -173,9 +207,16 @@ export function solve(
     data: ExportData,
     animationName: string | null,
     frame: number,
+    ik?: Record<string, IKInput>,
 ): SolvedPose {
     const anim = animationName ? data.animations[animationName] : undefined;
     const bones: Record<string, SolvedBone> = {};
+    // active IK constraints by the name of their upper / lower bone
+    const ikA = new Map<string, ExportIK>();
+    const ikB = new Map<string, { angle: number; w: number }>();
+    if (ik)
+        for (const c of data.ik ?? [])
+            if (ik[c.name] && (ik[c.name].weight ?? 1) > 0) ikA.set(c.boneA, c);
 
     for (const b of data.bones) {
         const d = sampleKeys(anim?.bones[b.name], frame) ?? {
@@ -197,6 +238,24 @@ export function solve(
             y = p.y + lx * s + ly * c;
             rotation = p.rotation + lr;
         }
+        const driven = ikA.get(b.name);
+        if (driven) {
+            const input = ik![driven.name];
+            const w = Math.min(1, input.weight ?? 1);
+            const lower = data.bones.find((q) => q.name === driven.boneB);
+            if (lower) {
+                const r = solve2Bone(
+                    x, y, Math.hypot(lower.x, lower.y) || b.length, lower.length,
+                    input.x, input.y, driven.bend,
+                );
+                if (r) {
+                    rotation = lerpAngle(rotation, r.angleA, w);
+                    ikB.set(driven.boneB, { angle: r.angleB, w });
+                }
+            }
+        }
+        const lowerIK = ikB.get(b.name);
+        if (lowerIK) rotation = lerpAngle(rotation, lowerIK.angle, lowerIK.w);
         bones[b.name] = {
             x,
             y,
@@ -405,4 +464,69 @@ export function solve(
     });
 
     return { bones, parts };
+}
+
+// ---------------------------------------------------------------------------
+// Events and attachment points
+// ---------------------------------------------------------------------------
+
+/**
+ * The events that happen while the animation moves from `fromFrame` to `toFrame` (the previous frame you
+ * showed, and the new one). Handles a loop wrapping round the end. Call it every update and react to what it returns:
+ *
+ *   for (const e of eventsBetween(anim, last, now)) if (e.name === "footstep") playSound("step");
+ */
+export function eventsBetween(
+    anim: ExportAnimation,
+    fromFrame: number,
+    toFrame: number,
+): ExportEvent[] {
+    const list = anim.events;
+    if (!list || list.length === 0) return [];
+    if (toFrame >= fromFrame)
+        return list.filter((e) => e.frame > fromFrame && e.frame <= toFrame);
+    // wrapped: the end of the previous lap, then the start of the new one (frame 0 counts)
+    return [
+        ...list.filter((e) => e.frame > fromFrame),
+        ...list.filter((e) => e.frame <= toFrame),
+    ];
+}
+
+/** where an attachment point is in the world, from a pose returned by `solve` */
+export function solvePoint(
+    data: ExportData,
+    pose: SolvedPose,
+    name: string,
+): { x: number; y: number; rotation: number } | null {
+    const p = data.points?.find((q) => q.name === name);
+    const b = p && pose.bones[p.bone];
+    if (!p || !b) return null;
+    const c = Math.cos(b.rotation);
+    const s = Math.sin(b.rotation);
+    return {
+        x: b.x + p.x * c - p.y * s,
+        y: b.y + p.x * s + p.y * c,
+        rotation: b.rotation + p.rotation,
+    };
+}
+
+/**
+ * The effects an animation starts while it moves from `fromFrame` to `toFrame` (same rules as `eventsBetween`).
+ * For each one, create the particle effect named `clip.effect` (see `data.effects`) at its target:
+ *   "world": at (x, y); "bone": at the bone's pivot; "tip": at the far end of the bone (pivot + its `length` along its rotation); "point": at the attachment point (`solvePoint`),
+ * then offset by (x, y) in the target's rotated frame, rotate by `rotation`, scale by `scale`, tint with `tint`.
+ */
+export function effectsBetween(
+    anim: ExportAnimation,
+    fromFrame: number,
+    toFrame: number,
+): ExportFxClip[] {
+    const list = anim.effects;
+    if (!list || list.length === 0) return [];
+    if (toFrame >= fromFrame)
+        return list.filter((e) => e.frame > fromFrame && e.frame <= toFrame);
+    return [
+        ...list.filter((e) => e.frame > fromFrame),
+        ...list.filter((e) => e.frame <= toFrame),
+    ];
 }

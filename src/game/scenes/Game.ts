@@ -6,6 +6,7 @@ import { Grid } from "../game-components/grid";
 import { history } from "../game-components/history";
 import { animation } from "../game-components/animation";
 import { IKConstraint, addIKFromSelection } from "../game-components/ik";
+import { FxLayer } from "../game-components/fx-layer";
 import { initProjectPersistence } from "../game-components/project";
 import { useObjectsStore } from "../../store/object-store";
 import { Rect } from "../game-components/objects/objetcs/Rect";
@@ -25,6 +26,7 @@ export class Game extends Scene {
     private boxSelect: BoxSelect | null = null;
     private meshEditor: MeshEditor | null = null;
     private bendyTool: BendyTool | null = null;
+    private fxLayer: FxLayer | null = null;
 
     constructor() {
         super("Game");
@@ -109,6 +111,13 @@ export class Game extends Scene {
         Bone.setView({ ghost: on });
         EventBus.emit("ghost-changed", on);
     }
+    private onPointKey = (e: KeyboardEvent) => {
+        if (e.code !== "Delete" && e.code !== "Backspace") return;
+        const t = e.target as HTMLElement | null;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+        if (Bone.deleteSelectedPoint()) e.preventDefault();
+    };
+
     private onGhostKey = (e: KeyboardEvent) => {
         const t = e.target as HTMLElement | null;
         if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
@@ -138,7 +147,12 @@ export class Game extends Scene {
         Rect.setGroup([]);
         for (const o of objects) if (o instanceof Rect) o.deselect();
         Bone.setSelection(visible.filter((o): o is Bone => o instanceof Bone));
-        if (mode === "pose") return;
+        if (mode === "pose") {
+            // the IK handles too (I then keys them all)
+            useObjectsStore.getState().setSelectedIK(null);
+            IKConstraint.setGroup(IKConstraint.all.filter((c) => c.enabled));
+            return;
+        }
 
         // locked (🔒) objects stay out, like with the box select
         const rects = visible.filter(
@@ -153,6 +167,7 @@ export class Game extends Scene {
         Mesh.updateAll();
         this.meshEditor?.update();
         this.bendyTool?.update();
+        this.fxLayer?.update();
     }
 
     create() {
@@ -177,6 +192,7 @@ export class Game extends Scene {
         this.EventHandler = new EventHandler(this.objectBuilder);
         this.EventHandler.handleEvents();
         this.boxSelect = new BoxSelect(this);
+        this.fxLayer = new FxLayer(this);
         this.meshEditor = new MeshEditor(this, (on) => this.setGhost(on));
         this.bendyTool = new BendyTool(this, (on) => this.setGhost(on));
         animation.init(this, this.objectBuilder);
@@ -210,11 +226,18 @@ export class Game extends Scene {
                 over: Phaser.GameObjects.GameObject[],
             ) => {
                 if (((p.event as MouseEvent).button ?? 0) !== 0) return;
+                // clicking anywhere but on a point drops the selected point
+                if (Bone.selectedPoint && !over.some((o) => o.getData?.("point")))
+                    Bone.selectPoint(null);
                 if (over.some((o) => o.getData?.("ik"))) return;
+                if (IKConstraint.group.size) IKConstraint.setGroup([]);
                 if (useObjectsStore.getState().selectedIK)
                     useObjectsStore.getState().setSelectedIK(null);
             },
         );
+
+        // Delete / Backspace removes the point selected on the canvas
+        this.input.keyboard?.on("keydown", this.onPointKey);
 
         EventBus.emit("current-scene-ready", this);
 
@@ -226,6 +249,8 @@ export class Game extends Scene {
             useBendyStore.getState().end();
             this.bendyTool?.destroy();
             this.bendyTool = null;
+            this.fxLayer?.destroy();
+            this.fxLayer = null;
             this.boxSelect?.destroy();
             this.boxSelect = null;
             Rect.setGroup([]);
@@ -236,6 +261,7 @@ export class Game extends Scene {
             EventBus.off("delete-ik");
             EventBus.off("toggle-ghost", this.onToggleGhost);
             EventBus.off("split-shift", this.onSplitShift);
+            this.input?.keyboard?.off("keydown", this.onPointKey);
             this.input?.keyboard?.off("keydown", this.onGhostKey);
             this.input?.keyboard?.off("keydown", this.onSelectAllKey);
             Bone.all.clear();

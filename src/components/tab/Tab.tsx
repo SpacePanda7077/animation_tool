@@ -8,7 +8,9 @@ import {
     uiLoadProject,
 } from "../../game/game-components/project";
 import { useViewStore } from "../../store/view-store";
+import { useEffectsStore } from "../../store/effects-store";
 import ExportDialog from "../timelines/ExportDialog";
+import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 
 export default function Tab() {
     const mode = useObjectsStore((s) => s.mode);
@@ -198,6 +200,26 @@ export default function Tab() {
                     >
                         duplicate
                     </button>
+                    <button
+                        title="Mirror the selected bones (and their children) across a vertical line, like Blender's Symmetrize. Names flip (Arm L -> Arm R), attachment points and IKs between them are mirrored too. The line is the pivot of the skeleton's root bone unless you type an x."
+                        onClick={() => EventBus.emit("symmetrize")}
+                        disabled={!setup || !hasSelection}
+                        className={addClass(setup && hasSelection)}
+                    >
+                        symmetrize
+                    </button>
+                    {setup && (
+                        <input
+                            type="number"
+                            placeholder="axis x"
+                            title="x of the symmetry line for Symmetrize (empty = the root bone's pivot)"
+                            className="w-16 px-1 rounded bg-[#2e2c2c] border border-[#5a5555] text-xs"
+                            onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                Bone.symmetryAxis = Number.isFinite(v) ? v : null;
+                            }}
+                        />
+                    )}
                     {/* in setup there is no timeline, so its two setup tools live here */}
                     {setup && (
                         <>
@@ -217,6 +239,13 @@ export default function Tab() {
                             </button>
                         </>
                     )}
+                    <button
+                        title="Design particle effects (explosions, sparks, smoke...)"
+                        onClick={() => useEffectsStore.getState().setOpen(true)}
+                        className={addClass(true)}
+                    >
+                        effects
+                    </button>
                     {(!setup || split) && (
                         <button
                             onClick={resetPose}

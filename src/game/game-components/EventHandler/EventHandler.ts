@@ -2,6 +2,7 @@ import { Display } from "phaser";
 import { EventBus } from "../../EventBus";
 import { type ObjectBuilder } from "../objects/object-builder";
 import { duplicateSelection } from "../objects/duplicate";
+import { symmetrizeSelection } from "../objects/symmetrize";
 import { loadImageFile } from "../objects/objetcs/sprite-texture";
 import { Sprite } from "../objects/objetcs/Sprite";
 import { Bone } from "../objects/objetcs/Bone";
@@ -18,6 +19,9 @@ export class EventHandler {
     private onAddSprite = (file: File) => void this.addSprite(file);
     private onAddBone = () => this.addBone();
     private onDuplicate = () => this.duplicate();
+    private onSymmetrize = () => {
+        symmetrizeSelection(this.objectBuilder);
+    };
     private onConvertToMesh = () => this.convertSelectedToMesh();
     private onKey = (e: KeyboardEvent) => {
         // Shift+D = duplicate
@@ -48,6 +52,7 @@ export class EventHandler {
         EventBus.on("add_sprite", this.onAddSprite);
         EventBus.on("add_bone", this.onAddBone);
         EventBus.on("duplicate", this.onDuplicate);
+        EventBus.on("symmetrize", this.onSymmetrize);
         EventBus.on("convert_to_mesh", this.onConvertToMesh);
         this.objectBuilder.scene.input.keyboard?.on("keydown", this.onKey);
     }
@@ -110,6 +115,7 @@ export class EventHandler {
         EventBus.off("add_sprite", this.onAddSprite);
         EventBus.off("add_bone", this.onAddBone);
         EventBus.off("duplicate", this.onDuplicate);
+        EventBus.off("symmetrize", this.onSymmetrize);
         EventBus.off("convert_to_mesh", this.onConvertToMesh);
         this.objectBuilder.scene.input?.keyboard?.off("keydown", this.onKey);
     };
