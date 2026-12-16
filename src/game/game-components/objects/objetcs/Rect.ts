@@ -1,3 +1,4 @@
+import { isDefaultLook, type Look } from "../../look";
 import { Scene, Math as PMath, GameObjects, Geom } from "phaser";
 import { rect_config } from "../configuration";
 import type { Grid } from "../../grid";
@@ -40,6 +41,8 @@ type Drag =
 export class Rect implements BoneAttachment {
     scene: Scene;
     rect: Phaser.GameObjects.Rectangle;
+    /** how the keyed look (stretch / flash / opacity / picture swap, pose mode) changes the picture; null = plain */
+    look: Look | null = null;
 
     // Pivot is stored relative to the rect (in fractions of width/height from
     // the center, so 0,0 = center). That keeps it attached to the rect when
@@ -412,6 +415,16 @@ export class Rect implements BoneAttachment {
     }
 
     /** called by the bone (pose mode only) whenever it moves or rotates */
+    /** pose mode: show this look (null = plain). Sprites and meshes draw it; a plain rectangle ignores it. */
+    setLook(look: Look | null) {
+        if (isDefaultLook(look) && isDefaultLook(this.look)) return;
+        this.look = look;
+        this.onLook();
+    }
+
+    /** override: put `this.look` on the picture */
+    protected onLook() {}
+
     followBone() {
         const b = this.parentBone;
         if (!b) return;

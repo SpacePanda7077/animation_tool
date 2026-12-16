@@ -1,0 +1,284 @@
+From 479447467422b20f6cf1236eabc739d4ba024b06 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 20:15:07 +0100
+Subject: [PATCH] Embed images in the export (JSON and .skel); the Phaser
+ plugin loads them itself
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/components/timelines/ExportDialog.tsx | 32 ++++++++++++-
+ src/export/README.md                      |  5 ++
+ src/export/binary.ts                      | 26 +++++++++++
+ src/export/format.ts                      |  2 +
+ src/export/images.ts                      | 28 +++++++++++
+ src/export/phaser/skeletor-phaser.ts      | 57 +++++++++++++++++++----
+ 6 files changed, 138 insertions(+), 12 deletions(-)
+ create mode 100644 src/export/images.ts
+
+diff --git a/src/components/timelines/ExportDialog.tsx b/src/components/timelines/ExportDialog.tsx
+index fb06be7..79cc4f3 100644
+--- a/src/components/timelines/ExportDialog.tsx
++++ b/src/components/timelines/ExportDialog.tsx
+@@ -9,6 +9,7 @@ import ImageExport from "./ImageExport";
+ import { encodeBinary } from "../../export/binary";
+ import { saveBlob } from "../../export/image-export";
+ import type { ExportData } from "../../export/format";
++import { collectImages } from "../../export/images";
+ 
+ /**
+  * Export dialog: export all animations (or just the current one), with optional bake.
+@@ -20,6 +21,7 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
+     const animNames = Object.keys(animations);
+     const [mode, setMode] = useState<"all" | "current">("all");
+     const [bake, setBake] = useState(false);
++    const [embed, setEmbed] = useState(true);
+     const [copied, setCopied] = useState(false);
+     const [tab, setTab] = useState<"json" | "images">("json");
+ 
+@@ -121,6 +123,25 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
+                     </label>
+                 </div>
+ 
++                <label
++                    className="flex items-start gap-2 text-xs text-[#b5b0b0] cursor-pointer"
++                    title="Puts the pictures inside the file, so the Phaser plugin loads everything from one file"
++                >
++                    <input
++                        type="checkbox"
++                        checked={embed}
++                        onChange={(e) => setEmbed(e.target.checked)}
++                        className="mt-0.5"
++                    />
++                    <span>
++                        Embed images
++                        <span className="text-[#878080]">
++                            {" "}
++                            (the file carries its pictures; the Phaser plugin needs no separate image loading)
++                        </span>
++                    </span>
++                </label>
++
+                 <label
+                     className="flex items-start gap-2 text-xs text-[#b5b0b0] cursor-pointer"
+                     title="Writes a key on every frame, so your game only needs linear blending"
+@@ -171,7 +192,9 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
+                         className="px-3 py-1 rounded bg-[#4c4747] hover:bg-[#5d5757] cursor-pointer"
+                         title="Compact binary (.skel): smaller and faster to load. See export/BINARY.md"
+                         onClick={() => {
+-                            const bytes = encodeBinary(JSON.parse(json) as ExportData);
++                            const data = JSON.parse(json) as ExportData;
++                            if (embed) data.images = collectImages();
++                            const bytes = encodeBinary(data);
+                             void saveBlob(
+                                 new Blob([bytes as BlobPart], { type: "application/octet-stream" }),
+                                 fileName.replace(/\.json$/, ".skel"),
+@@ -182,7 +205,12 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
+                     </button>
+                     <button
+                         className="px-3 py-1 rounded bg-[#ffd54f] text-black cursor-pointer hover:brightness-110"
+-                        onClick={() => downloadText(json, fileName)}
++                        onClick={() => {
++                            if (!embed) return downloadText(json, fileName);
++                            const data = JSON.parse(json) as ExportData;
++                            data.images = collectImages();
++                            downloadText(JSON.stringify(data), fileName);
++                        }}
+                     >
+                         Download {fileName}
+                     </button>
+diff --git a/src/export/README.md b/src/export/README.md
+index 259a4ae..8efc472 100644
+--- a/src/export/README.md
++++ b/src/export/README.md
+@@ -79,3 +79,8 @@ skinned meshes, emits `event` / `event:<name>` / `loop` / `complete`, runs the a
+ trails), and offers `getPoint`, `getBone`, `attach(obj, point)`, `playEffect(name, ...)` and `setIK(name, worldX, worldY, weight)`.
+ It needs these files next to it: `format.ts`, `binary.ts`, `runtime.ts`, `effects/effect.ts`, `effects/clip.ts`.
+ `solve(data, animation, frame, ik?)` in `runtime.ts` takes IK targets (`{ [constraintName]: { x, y, weight? } }`, skeleton space).
++
++### Embedded images
++With **Embed images** ticked (default) the export file carries its pictures (`images`, PNG data URLs; in `.skel` raw PNG bytes
++at the end of the body, before the string table). The Phaser plugin turns them into textures itself, so you load one file and
++nothing else. A texture you already loaded under the same name is used instead. `Skeleton.ready` is true once they are decoded.
+diff --git a/src/export/binary.ts b/src/export/binary.ts
+index b865a04..79c5438 100644
+--- a/src/export/binary.ts
++++ b/src/export/binary.ts
+@@ -216,6 +216,16 @@ export function encodeBinary(data: ExportData): Uint8Array {
+         }
+     }
+ 
++    // embedded images (optional section; older readers stop before it)
++    const images = Object.entries(data.images ?? {});
++    w.uv(images.length);
++    for (const [name, url] of images) {
++        const bin = atob(url.slice(url.indexOf(",") + 1));
++        w.s(name);
++        w.uv(bin.length);
++        for (let i = 0; i < bin.length; i++) w.u8(bin.charCodeAt(i));
++    }
++
+     // string table at the end
+     const tableAt = w.pos;
+     const enc = new TextEncoder();
+@@ -423,7 +433,23 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+         animations[name] = a;
+     }
+ 
++    // images are optional: files written before them end here
++    let images: Record<string, string> | undefined;
++    if (r.pos < tableAt) {
++        const count = r.uv();
++        if (count) images = {};
++        for (let i = 0; i < count; i++) {
++            const name = r.s(), len = r.uv();
++            let bin = "";
++            for (let k = 0; k < len; k += 0x8000)
++                bin += String.fromCharCode(...r.buf.subarray(r.pos + k, r.pos + Math.min(len, k + 0x8000)));
++            r.pos += len;
++            images![name] = "data:image/png;base64," + btoa(bin);
++        }
++    }
++
+     return {
++        ...(images ? { images } : {}),
+         format: "animation_tool", version: 1,
+         units: { angle: "radians", position: "pixels", time: "frames" },
+         bones, parts, animations,
+diff --git a/src/export/format.ts b/src/export/format.ts
+index 7fe8c07..711ed6b 100644
+--- a/src/export/format.ts
++++ b/src/export/format.ts
+@@ -255,6 +255,8 @@ export type ExportAnimation = {
+ };
+ 
+ export type ExportData = {
++    /** optional: the pictures the parts use, as PNG data URLs keyed by the part's `image` name ("Embed images" in the export dialog) */
++    images?: Record<string, string>;
+     format: "animation_tool";
+     version: 1;
+     units: { angle: "radians"; position: "pixels"; time: "frames" };
+diff --git a/src/export/images.ts b/src/export/images.ts
+new file mode 100644
+index 0000000..5b3564d
+--- /dev/null
++++ b/src/export/images.ts
+@@ -0,0 +1,28 @@
++import { Sprite } from "../game/game-components/objects/objetcs/Sprite";
++import { Mesh } from "../game/game-components/objects/objetcs/Mesh";
++import { useObjectsStore } from "../store/object-store";
++
++/** Every image the sprites and meshes use, as PNG data URLs keyed by the part's image name (what `part.image` says). */
++export function collectImages(): Record<string, string> {
++    const out: Record<string, string> = {};
++    for (const o of useObjectsStore.getState().objects) {
++        if (!(o instanceof Sprite || o instanceof Mesh)) continue;
++        const key = o.textureKey;
++        if (out[key]) continue;
++        try {
++            const src = o.scene.textures.get(key).getSourceImage() as
++                | HTMLImageElement
++                | HTMLCanvasElement;
++            const w = (src as HTMLImageElement).naturalWidth || src.width;
++            const h = (src as HTMLImageElement).naturalHeight || src.height;
++            const c = document.createElement("canvas");
++            c.width = w;
++            c.height = h;
++            c.getContext("2d")!.drawImage(src, 0, 0);
++            out[key] = c.toDataURL("image/png");
++        } catch (e) {
++            console.warn(`[export] could not read image "${key}"`, e);
++        }
++    }
++    return out;
++}
+diff --git a/src/export/phaser/skeletor-phaser.ts b/src/export/phaser/skeletor-phaser.ts
+index f0c2aa5..f146e80 100644
+--- a/src/export/phaser/skeletor-phaser.ts
++++ b/src/export/phaser/skeletor-phaser.ts
+@@ -10,7 +10,8 @@
+  *
+  *   // preload
+  *   this.load.binary("hero", "hero.skel");      // or this.load.json("hero", "hero.json")
+- *   this.load.image("hero_arm.png", "hero_arm.png"); // one texture per image the parts use; key = the file name (or the name without ".png")
++ *   // images: nothing to load when the file was exported with "Embed images". Otherwise one this.load.image per picture,
++ *   // under the file name ("hero_arm.png") or the name without ".png".
+  *
+  *   // create
+  *   const hero = this.skeletor.add(400, 300, "hero");
+@@ -107,11 +108,55 @@ export class Skeleton extends GameObjects.Container {
+     constructor(scene: Scene, x: number, y: number, data: ExportData, options: SkeletonOptions = {}) {
+         super(scene, x, y);
+         this.data = data;
++        this.texture = options.texture;
++        // pictures embedded in the file become textures first (unless you already loaded one under that name)
++        const pending: Promise<void>[] = [];
++        for (const [name, url] of Object.entries(data.images ?? {})) {
++            if (scene.textures.exists(name) || scene.textures.exists(name.replace(/\.[^.]+$/, ""))) continue;
++            pending.push(
++                new Promise((resolve) => {
++                    const img = new Image();
++                    img.onload = () => {
++                        if (scene.textures && !scene.textures.exists(name)) scene.textures.addImage(name, img);
++                        resolve();
++                    };
++                    img.onerror = () => {
++                        console.warn(`Skeletor: could not decode the embedded image "${name}"`);
++                        resolve();
++                    };
++                    img.src = url;
++                }),
++            );
++        }
++        // effects are drawn in world space, outside this container
++        this.gNormal = scene.add.graphics();
++        this.gAdd = scene.add.graphics().setBlendMode(1);
++
++        this.pose = solve(data, null, 0);
++        if (pending.length === 0) this.build();
++        else void Promise.all(pending).then(() => this.scene && !this.built && this.build());
++        this.applyPose();
++        scene.events.on(Events.UPDATE, this.onUpdate, this);
++        scene.events.once(Events.SHUTDOWN, this.destroy, this);
++        if (options.animation) this.play(options.animation);
++    }
++
++    private texture: SkeletonOptions["texture"];
++    private built = false;
++    /** true once the parts exist (embedded pictures take a moment to decode) */
++    get ready() {
++        return this.built;
++    }
++
++    private build() {
++        const scene = this.scene;
++        const data = this.data;
++        this.built = true;
+         // the part's image name is the file name as imported ("arm.png"). Use a texture loaded under that exact
+         // name, else under the name without its extension ("arm"), else warn once with what to load.
+         const missing = new Set<string>();
+         const texture =
+-            options.texture ??
++            this.texture ??
+             ((n: string) => {
+                 const bare = n.replace(/\.[^.]+$/, "");
+                 if (scene.textures.exists(n)) return n;
+@@ -144,15 +189,7 @@ export class Skeleton extends GameObjects.Container {
+             console.warn(
+                 `Skeletor: missing textures: ${[...missing].join(", ")}. Load each one in preload(), e.g. this.load.image("${[...missing][0]}", "path/to/${[...missing][0]}") (the key may also be the name without ".png").`,
+             );
+-        // effects are drawn in world space, outside this container
+-        this.gNormal = scene.add.graphics();
+-        this.gAdd = scene.add.graphics().setBlendMode(1);
+-
+-        this.pose = solve(data, null, 0);
+         this.applyPose();
+-        scene.events.on(Events.UPDATE, this.onUpdate, this);
+-        scene.events.once(Events.SHUTDOWN, this.destroy, this);
+-        if (options.animation) this.play(options.animation);
+     }
+ 
+     // ---------------------------------------------------------------- playback
+-- 
+2.43.0
+

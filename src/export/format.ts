@@ -237,6 +237,40 @@ export type ExportKey = {
     direct?: boolean;
 };
 
+/**
+ * A key of a part's "look" (smear frames, hit flashes). Between two keys the numbers blend as `interp` says;
+ * `tint` and `image` hold until the next key. Stretch is along the part's own x / y axes, around its centre.
+ */
+export type ExportLookKey = {
+    frame: number;
+    time: number;
+    /** stretch along the part's x axis (1 = none) */
+    sx: number;
+    sy: number;
+    /** 0..1 */
+    alpha: number;
+    /** 0..1: how far the picture is tinted to `tint` */
+    flash: number;
+    /** "#rrggbb", the flash colour */
+    tint?: string;
+    /** draw this picture (a part's `image` name) instead of the part's own */
+    image?: string;
+    interp: ExportInterp;
+};
+
+/**
+ * A key of the whole character's size / mirroring (made by sequences in the editor). The pose from `solve` already has it
+ * applied: everything is scaled around the root bone, and flipped left-right when `flip` is true.
+ * `scale` blends as `interp` says; `flip` holds until the next key.
+ */
+export type ExportBodyKey = {
+    frame: number;
+    time: number;
+    scale: number;
+    flip: boolean;
+    interp: ExportInterp;
+};
+
 export type ExportAnimation = {
     fps: number;
     /** last frame (frames run 0..end) */
@@ -252,9 +286,15 @@ export type ExportAnimation = {
     events?: ExportEvent[];
     /** effects this animation starts, sorted by frame (missing when there are none) */
     effects?: ExportFxClip[];
+    /** look keys per part name, sorted by frame (missing when there are none) */
+    look?: Record<string, ExportLookKey[]>;
+    /** size / mirroring of the whole character, sorted by frame (missing when it never changes) */
+    body?: ExportBodyKey[];
 };
 
 export type ExportData = {
+    /** optional: the pictures the parts use, as PNG data URLs keyed by the part's `image` name ("Embed images" in the export dialog) */
+    images?: Record<string, string>;
     format: "animation_tool";
     version: 1;
     units: { angle: "radians"; position: "pixels"; time: "frames" };

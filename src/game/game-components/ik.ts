@@ -239,11 +239,12 @@ export class IKConstraint {
     setPlayback(tx: number, ty: number, px?: number, py?: number) {
         this.targetX = tx;
         this.targetY = ty;
-        if (this.poleParented) this.followTarget();
-        else if (px !== undefined && py !== undefined) {
+        if (px !== undefined && py !== undefined) {
+            // a keyed pole always wins, even when it is parented to the target (the offset follows the key)
             this.poleX = px;
             this.poleY = py;
-        }
+            this.captureOffset();
+        } else this.followTarget();
         this.solve();
         this.draw();
     }

@@ -7,6 +7,7 @@ import { deleteObject } from "../../game/game-components/objects/delete";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { IKConstraint } from "../../game/game-components/ik";
 import { EventBus } from "../../game/EventBus";
+import { animation, useAnimationStore } from "../../game/game-components/animation";
 import {
     useMeshEditStore,
     type MeshTool,
@@ -1205,6 +1206,8 @@ function Properties() {
                 </Group>
             )}
 
+            {posing && <LookGroup r={r} />}
+
             <Group label="Position (center)">
                 <NumberField
                     label="X"
@@ -1407,6 +1410,77 @@ function Group({
                 {label}
             </div>
             <div className="grid grid-cols-2 gap-2">{children}</div>
+        </div>
+    );
+}
+
+/**
+ * Smear frames and hit effects (pose mode): stretch, opacity, colour flash and picture swap, keyed on the timeline.
+ * Every change makes a key on the current frame; the part gets its own "look" row under the bones.
+ */
+function LookGroup({ r }: { r: Rect }) {
+    useAnimationStore((s) => s.tracks);
+    useAnimationStore((s) => s.frame);
+    const objects = useObjectsStore((s) => s.objects);
+    const look = animation.lookOf(r.id);
+    const keyed = (useAnimationStore.getState().tracks[r.id] ?? []).length;
+    const pictures = [
+        ...new Set(
+            objects
+                .filter((o): o is Sprite | Mesh => o instanceof Sprite || o instanceof Mesh)
+                .map((o) => o.textureKey),
+        ),
+    ];
+    const set = (patch: Parameters<typeof animation.setLook>[1]) => animation.setLook(r.id, patch);
+    return (
+        <div className="flex flex-col gap-1 border border-[#5a5555] rounded p-2">
+            <div className="text-[11px] uppercase tracking-wide text-[#ff9800] flex items-center justify-between">
+                <span>Look (smear / flash) {keyed ? `· ${keyed} keys` : ""}</span>
+                {keyed > 0 && (
+                    <button
+                        className="normal-case text-[11px] rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-1.5"
+                        onClick={() => animation.clearLook(r.id)}
+                    >
+                        remove
+                    </button>
+                )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+                <NumberField label="Stretch X" value={look.sx} onCommit={(v) => set({ sx: Math.max(0.01, v) })} />
+                <NumberField label="Stretch Y" value={look.sy} onCommit={(v) => set({ sy: Math.max(0.01, v) })} />
+                <NumberField label="Opacity 0-1" value={look.alpha} onCommit={(v) => set({ alpha: Math.min(1, Math.max(0, v)) })} />
+                <NumberField label="Flash 0-1" value={look.flash} onCommit={(v) => set({ flash: Math.min(1, Math.max(0, v)) })} />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
+                Flash colour
+                <input
+                    type="color"
+                    value={look.tint}
+                    onChange={(e) => set({ tint: e.target.value })}
+                    className="w-8 h-6 bg-transparent border-0 p-0"
+                />
+            </label>
+            {(r instanceof Sprite || r instanceof Mesh) && (
+                <label className="flex flex-col gap-0.5 text-xs text-[#b5b0b0]">
+                    Picture (smear image)
+                    <select
+                        value={look.img}
+                        onChange={(e) => set({ img: e.target.value })}
+                        className="bg-[#2e2c2c] border border-[#5a5555] rounded px-1 py-0.5 text-white"
+                    >
+                        <option value="">its own picture</option>
+                        {pictures.map((p) => (
+                            <option key={p} value={p}>
+                                {p}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
+            <div className="text-[10px] text-[#878080]">
+                Stretch is along the part's own axes, around its centre. Each change keys the current frame; the
+                Preview panel and the exports show it (the editor view shows opacity, flash and stretch of sprites).
+            </div>
         </div>
     );
 }

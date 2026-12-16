@@ -1,7 +1,8 @@
-import { sample, useAnimationStore } from "../game/game-components/animation";
+import { lookAt, sample, useAnimationStore } from "../game/game-components/animation";
 import {
     drawPreview,
     previewScene,
+    stretched,
     type PreviewPart,
 } from "../game/game-components/preview";
 import { FxPlayer } from "../effects/player";
@@ -49,10 +50,17 @@ export const hasEffects = (name: string) => animationData(name).fx.length > 0;
 
 const sceneAt = (name: string, frame: number) => {
     const data = animationData(name);
-    return previewScene(useObjectsStore.getState().objects, (b) => {
-        const keys = data.tracks[b.id];
-        return (keys && sample(keys, frame)) || { rot: 0, x: 0, y: 0 };
-    });
+    return previewScene(
+        useObjectsStore.getState().objects,
+        (b) => {
+            const keys = data.tracks[b.id];
+            return (keys && sample(keys, frame)) || { rot: 0, x: 0, y: 0 };
+        },
+        (r) => {
+            const keys = data.tracks[r.id];
+            return keys?.length ? lookAt(keys, frame) : null;
+        },
+    );
 };
 
 const extent = (parts: PreviewPart[], box: number[]) => {
@@ -63,21 +71,7 @@ const extent = (parts: PreviewPart[], box: number[]) => {
         box[3] = Math.max(box[3], y);
     };
     for (const p of parts) {
-        if (p.kind === "mesh") p.points.forEach((q) => add(q.x, q.y));
-        else {
-            const c = Math.cos(p.rot);
-            const s = Math.sin(p.rot);
-            for (const [lx, ly] of [
-                [-1, -1],
-                [1, -1],
-                [1, 1],
-                [-1, 1],
-            ])
-                add(
-                    p.x + (lx * p.width * c - ly * p.height * s) / 2,
-                    p.y + (lx * p.width * s + ly * p.height * c) / 2,
-                );
-        }
+        for (const q of stretched(p)) add(q.x, q.y);
     }
 };
 

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { EventBus } from "../../game/EventBus";
 import { useObjectsStore } from "../../store/object-store";
 import { useViewStore } from "../../store/view-store";
-import { animation, useAnimationStore } from "../../game/game-components/animation";
+import { animation, lookAt, useAnimationStore } from "../../game/game-components/animation";
 import {
     drawPreview,
     pickBone,
@@ -33,6 +33,12 @@ type Drag =
     | { kind: "move"; bone: Bone; dx: number; dy: number };
 
 const readPose = (b: Bone) => ({ rot: b.poseRel, x: b.poseX, y: b.poseY });
+/** the keyed look of a part at the playhead (stretch, picture swap, opacity, flash) */
+const readLook = (r: Rect) => {
+    const st = useAnimationStore.getState();
+    const keys = st.tracks[r.id];
+    return keys?.length ? lookAt(keys, st.frame) : null;
+};
 
 function Preview() {
     const mode = useObjectsStore((s) => s.mode);
@@ -90,7 +96,7 @@ function Preview() {
             }
 
             const objects = useObjectsStore.getState().objects;
-            const scene = previewScene(objects, readPose);
+            const scene = previewScene(objects, readPose, readLook);
             drawn.current = scene.posed;
 
             if (!fit.current) {

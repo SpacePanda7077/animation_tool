@@ -6,12 +6,16 @@ import { IKConstraint } from "../game/game-components/ik";
 import { useObjectsStore } from "../store/object-store";
 import { useEffectsStore } from "../store/effects-store";
 import { PARAM_BY_KEY } from "../effects/clip";
-import type { FxClip } from "../game/game-components/animation";
+import { animation, type FxClip } from "../game/game-components/animation";
+import { rootIds, useNlaStore } from "../store/nla-store";
+import { bakeSequence } from "../game/game-components/nla";
 import { isDesktop, desktopSaveText } from "../platform/desktop";
 import {
     sample,
+    lookAt,
     useAnimationStore,
     type AnimData,
+    type Key,
 } from "../game/game-components/animation";
 import type {
     ExportAnimation,
@@ -23,6 +27,7 @@ import type {
     ExportIK,
     ExportPoint,
     ExportKey,
+    ExportLookKey,
     ExportPart,
     ExportMeshVertex,
 } from "./format";
@@ -109,6 +114,7 @@ function buildOneAnimation(
     warnings: string[],
     pointNames: Set<string> = new Set(),
     effectNames: Map<string, string> = new Map(),
+    partIdToName: Map<string, string> = new Map(),
 ): { animation: ExportAnimation; keyCount: number } {
     const animBones: Record<string, ExportKey[]> = {};
     let keyCount = 0;
@@ -232,6 +238,32 @@ function buildOneAnimation(
         });
     }
 
+    // look keys (smear / flash / opacity) per part
+    const look: Record<string, ExportLookKey[]> = {};
+    for (const [id, keys] of Object.entries(anim.tracks)) {
+        const part = partIdToName.get(id);
+        if (!part || !keys.length) continue;
+        const at = (frame: number, k?: Key): ExportLookKey => {
+            const l = lookAt(keys, frame);
+            return {
+                frame,
+                time: frame / anim.fps,
+                sx: l.sx,
+                sy: l.sy,
+                alpha: l.alpha,
+                flash: l.flash,
+                ...(l.flash > 0 ? { tint: l.tint } : {}),
+                ...(l.img ? { image: l.img } : {}),
+                interp: bake ? "linear" : (k?.interp ?? "linear"),
+            };
+        };
+        if (bake) {
+            const out: ExportLookKey[] = [];
+            for (let f = 0; f <= anim.end; f++) out.push(at(f));
+            look[part] = out;
+        } else look[part] = keys.map((k) => at(k.frame, k));
+    }
+
     return {
         animation: {
             fps: anim.fps,
@@ -242,6 +274,18 @@ function buildOneAnimation(
             bones: animBones,
             ...(events.length ? { events } : {}),
             ...(clips.length ? { effects: clips } : {}),
+            ...(Object.keys(look).length ? { look } : {}),
+            ...(anim.body?.length
+                ? {
+                      body: anim.body.map((k) => ({
+                          frame: k.frame,
+                          time: k.frame / anim.fps,
+                          scale: k.scale,
+                          flip: k.flip,
+                          interp: "linear" as const,
+                      })),
+                  }
+                : {}),
         },
         keyCount,
     };
@@ -265,11 +309,19 @@ export function buildExport(options: ExportOptions): ExportResult {
         tracks: store.tracks,
         events: store.events,
         fx: store.fx,
+        body: store.animations[store.currentName]?.body,
     };
-    const allAnims = {
+    const allAnims: Record<string, AnimData> = {
         ...store.animations,
         [store.currentName]: currentData,
     };
+    // sequences (NLA) are exported as ordinary animations, baked
+    for (const q of useNlaStore.getState().sequences) {
+        if (!q.tracks.some((t) => t.strips.length)) continue;
+        let n = q.name;
+        for (let i = 2; allAnims[n]; i++) n = `${q.name} ${i}`;
+        allAnims[n] = bakeSequence(q, allAnims, animation.kindOf, rootIds());
+    }
 
     // ---------- bones (parents first) ----------
     const allBones = objects.filter(
@@ -331,6 +383,8 @@ export function buildExport(options: ExportOptions): ExportResult {
     // bone id -> export name (for mesh weights)
     const boneIdToName = new Map<string, string>();
     for (const [bone, name] of boneNames) boneIdToName.set(bone.id, name);
+
+    const partIdToName = new Map<string, string>(rects.map((r, i) => [r.id, partNames[i]]));
 
     const parts: ExportPart[] = rects.map((r, i) => {
         const s = r.snapshot(); // setup placement, also while posing
@@ -441,7 +495,7 @@ export function buildExport(options: ExportOptions): ExportResult {
 
     const namesToExport = options.name
         ? [options.name.trim() || store.currentName]
-        : Object.keys(allAnims);
+        : [...Object.keys(allAnims)];
 
     const points: ExportPoint[] = [];
     for (const b of ordered)
@@ -476,6 +530,7 @@ export function buildExport(options: ExportOptions): ExportResult {
             warnings,
             pointNames,
             effectNames,
+            partIdToName,
         );
         animations[animName] = animation;
         totalKeys += keyCount;

@@ -9,6 +9,8 @@ import { animation, type AnimSnapshot } from "./animation";
 import { IKConstraint, addIKFromSelection, type IKState } from "./ik";
 import { useEffectsStore } from "../../store/effects-store";
 import type { EffectDef } from "../../effects/effect";
+import { useNlaStore } from "../../store/nla-store";
+import type { Sequence } from "./nla";
 import { history } from "./history";
 import {
     isDesktop,
@@ -48,6 +50,8 @@ export type ProjectDocument = {
     ik: IKState[];
     /** particle effects (older projects: missing) */
     effects?: EffectDef[];
+    /** NLA sequences (older projects: missing) */
+    sequences?: Sequence[];
     /** embedded textures: Phaser key -> data URL */
     textures: Record<string, string>;
 };
@@ -131,6 +135,7 @@ export function buildProject(
         anim: animation.snapshot(),
         ik: IKConstraint.all.map((c) => c.snapshot()),
         effects: useEffectsStore.getState().effects.map((e) => ({ ...e })),
+        sequences: JSON.parse(JSON.stringify(useNlaStore.getState().sequences)),
         textures,
     };
 }
@@ -427,6 +432,7 @@ export async function applyProject(
         }
         Bone.setSelection([]);
         useEffectsStore.getState().load(doc.effects);
+        useNlaStore.getState().load(doc.sequences);
 
         useObjectsStore.getState().bump();
     } finally {

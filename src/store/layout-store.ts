@@ -11,6 +11,8 @@ type Sizes = {
     previewTop: number;
     /** timeline height */
     timelineH: number;
+    /** width of the tool panel on the left (measured, so panels beside it never overlap it) */
+    leftW: number;
 };
 
 const DEFAULTS: Sizes = {
@@ -19,6 +21,7 @@ const DEFAULTS: Sizes = {
     previewW: Math.round((window.innerWidth * 0.8 - 152) / 2),
     previewTop: 8,
     timelineH: 250,
+    leftW: 136,
 };
 
 const KEY = "skeletor-layout";

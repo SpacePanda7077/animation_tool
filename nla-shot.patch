@@ -1,0 +1,1598 @@
+From b927491b8bff8329a8867bc3776558962f20fd61 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 21:43:46 +0100
+Subject: [PATCH] NLA: camera view, character + camera keys, background layers,
+ strip duplicate, shot video/GIF export, fix panel overlap
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/App.tsx                           |   2 +
+ src/components/nla/NlaEditor.tsx      | 171 ++++++++++----------
+ src/components/nla/NlaPanels.tsx      | 219 ++++++++++++++++++++++++++
+ src/components/nla/NlaViewport.tsx    | 183 +++++++++++++++++++++
+ src/components/nla/nla-ui.tsx         |  82 ++++++++++
+ src/components/tab/Tab.tsx            |  21 ++-
+ src/components/timelines/Timeline.tsx |   4 +-
+ src/export/export-animation.ts        |   4 +-
+ src/export/nla-render.ts              | 214 +++++++++++++++++++++++++
+ src/export/video-export.ts            |  48 ++++++
+ src/game/game-components/nla.ts       |  74 ++++++++-
+ src/store/layout-store.ts             |   3 +
+ src/store/nla-store.ts                | 190 +++++++++++++++++++++-
+ 13 files changed, 1119 insertions(+), 96 deletions(-)
+ create mode 100644 src/components/nla/NlaPanels.tsx
+ create mode 100644 src/components/nla/NlaViewport.tsx
+ create mode 100644 src/components/nla/nla-ui.tsx
+ create mode 100644 src/export/nla-render.ts
+
+diff --git a/src/App.tsx b/src/App.tsx
+index eec99ff..a76adea 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -6,6 +6,7 @@ import Inspector from "./components/tab/Inspector";
+ import Timeline from "./components/timelines/Timeline";
+ import PreviewPanel from "./components/preview/PreviewPanel";
+ import NlaEditor from "./components/nla/NlaEditor";
++import NlaViewport from "./components/nla/NlaViewport";
+ import EffectDesigner from "./components/effects/EffectDesigner";
+ 
+ function App() {
+@@ -20,6 +21,7 @@ function App() {
+                 <Inspector />
+                 <Timeline />
+                 <NlaEditor />
++                <NlaViewport />
+                 <EffectDesigner />
+             </div>
+         </div>
+diff --git a/src/components/nla/NlaEditor.tsx b/src/components/nla/NlaEditor.tsx
+index 167f60c..e6e9abc 100644
+--- a/src/components/nla/NlaEditor.tsx
++++ b/src/components/nla/NlaEditor.tsx
+@@ -1,4 +1,6 @@
+ import { useEffect, useRef, useState } from "react";
++import { Btn, Field, Num, inputCls } from "./nla-ui";
++import { NlaBackground, NlaKeyPanel, NlaOutput } from "./NlaPanels";
+ import { useNlaStore } from "../../store/nla-store";
+ import { useAnimationStore } from "../../game/game-components/animation";
+ import { useObjectsStore } from "../../store/object-store";
+@@ -16,79 +18,7 @@ const HEAD_W = 150;
+ const ROW_H = 36;
+ const RULER_H = 22;
+ const PAD = 10;
+-
+-const inputCls =
+-    "bg-[#1f1d1d] text-white text-xs rounded px-1.5 py-1 border border-[#5a5555] w-full min-w-0";
+-
+-/** a number box: type, Enter / click away applies. Keys stay out of the editor behind. */
+-function Num({
+-    value,
+-    onChange,
+-    step = 1,
+-    min,
+-    max,
+-}: {
+-    value: number;
+-    onChange: (v: number) => void;
+-    step?: number;
+-    min?: number;
+-    max?: number;
+-}) {
+-    const shown = (v: number) => String(Math.round(v * 1000) / 1000);
+-    const [text, setText] = useState(shown(value));
+-    const editing = useRef(false);
+-    useEffect(() => {
+-        if (!editing.current) setText(shown(value));
+-    }, [value]);
+-    const clampv = (n: number) => Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n));
+-    return (
+-        <input
+-            className={inputCls}
+-            type="number"
+-            step={step}
+-            value={text}
+-            onFocus={() => (editing.current = true)}
+-            onChange={(e) => {
+-                setText(e.target.value);
+-                const n = parseFloat(e.target.value);
+-                if (Number.isFinite(n)) onChange(clampv(n));
+-            }}
+-            onBlur={() => {
+-                editing.current = false;
+-                setText(shown(value));
+-            }}
+-            onKeyDown={(e) => {
+-                if (e.key === "Enter") e.currentTarget.blur();
+-                e.stopPropagation();
+-            }}
+-        />
+-    );
+-}
+-
+-const Btn = ({
+-    children,
+-    onClick,
+-    title,
+-    active,
+-    disabled,
+-}: {
+-    children: React.ReactNode;
+-    onClick: () => void;
+-    title?: string;
+-    active?: boolean;
+-    disabled?: boolean;
+-}) => (
+-    <button
+-        title={title}
+-        disabled={disabled}
+-        onClick={onClick}
+-        className={`text-xs rounded px-2 py-1 cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+-            active ? "bg-[#ffd54f] text-black" : "bg-[#3a3535] hover:bg-[#4a4545] text-white"
+-        }`}
+-    >
+-        {children}
+-    </button>
+-);
++const KEY_H = 24;
+ 
+ /** a steady colour per animation name */
+ const hue = (name: string) => {
+@@ -97,17 +27,11 @@ const hue = (name: string) => {
+     return h;
+ };
+ 
+-const Field = ({ label, children }: { label: string; children: React.ReactNode }) => (
+-    <label className="flex items-center gap-2 text-xs text-[#c9c3c3]">
+-        <span className="w-20 shrink-0">{label}</span>
+-        {children}
+-    </label>
+-);
+-
+ type Drag =
+     | { kind: "move"; id: string; x0: number; start0: number; moved: boolean }
+     | { kind: "left"; id: string; x0: number; s0: Strip }
+     | { kind: "right"; id: string; x0: number; s0: Strip; animEnd: number }
++    | { kind: "key"; lane: "actor" | "camera"; id: string; x0: number; f0: number }
+     | { kind: "scrub" };
+ 
+ export default function NlaEditor() {
+@@ -121,10 +45,12 @@ export default function NlaEditor() {
+     const animations = useAnimationStore((s) => s.animations);
+     const currentName = useAnimationStore((s) => s.currentName);
+     const liveEnd = useAnimationStore((s) => s.end);
+-    const { inspectorW, timelineH } = useLayoutStore();
++    const { inspectorW, timelineH, leftW } = useLayoutStore();
+     const layout = useLayoutStore();
+     const [ppf, setPpf] = useState(8);
+     const [notice, setNotice] = useState("");
++    const [tab, setTab] = useState<"strip" | "bg" | "out">("strip");
++    const selectedKey = useNlaStore((s) => s.selectedKey);
+     const rowsRef = useRef<HTMLDivElement>(null);
+     const scrollRef = useRef<HTMLDivElement>(null);
+     const drag = useRef<Drag | null>(null);
+@@ -144,7 +70,11 @@ export default function NlaEditor() {
+                 if (st().playing) st().stop();
+                 else st().play();
+             } else if (e.code === "Delete" || e.code === "Backspace") {
+-                if (st().selectedStrip) st().removeStrip(st().selectedStrip!);
++                const k = st().selectedKey;
++                if (k) st().removeKey(k.lane, k.id);
++                else if (st().selectedStrip) st().removeStrip(st().selectedStrip!);
++            } else if (e.code === "KeyD" && e.shiftKey) {
++                if (st().selectedStrip) st().duplicateStrip(st().selectedStrip!);
+             } else if (e.code === "ArrowLeft") st().setFrame(Math.round(st().frame) - 1);
+             else if (e.code === "ArrowRight") st().setFrame(Math.round(st().frame) + 1);
+             else if (e.code === "KeyS") st().splitStrip();
+@@ -175,7 +105,9 @@ export default function NlaEditor() {
+                 return;
+             }
+             const df = (e.clientX - d.x0) / ppf;
+-            if (d.kind === "move") {
++            if (d.kind === "key") {
++                st().updateKey(d.lane, d.id, { frame: Math.max(0, Math.round(d.f0 + df)) });
++            } else if (d.kind === "move") {
+                 const r = rowsRef.current?.getBoundingClientRect();
+                 const ti = r ? clamp(Math.floor((e.clientY - r.top) / ROW_H), 0, q.tracks.length - 1) : 0;
+                 const start = Math.max(0, Math.round(d.start0 + df));
+@@ -246,7 +178,7 @@ export default function NlaEditor() {
+     return (
+         <div
+             className="absolute bottom-2 z-20"
+-            style={{ left: "8.5rem", right: inspectorW + 8 }}
++            style={{ left: leftW, right: inspectorW + 8 }}
+             onPointerDown={(e) => e.stopPropagation()}
+         >
+             <Resizer
+@@ -345,6 +277,13 @@ export default function NlaEditor() {
+                             </option>
+                         ))}
+                     </select>
++                    <Btn
++                        title="Copy the selected strip right after itself (Shift+D)"
++                        disabled={!strip}
++                        onClick={() => strip && st().duplicateStrip(strip.id)}
++                    >
++                        duplicate strip
++                    </Btn>
+                     <Btn
+                         title="Cut the selected strip in two at the playhead (S)"
+                         disabled={!strip}
+@@ -389,6 +328,16 @@ export default function NlaEditor() {
+                     {seq && (
+                         <div className="flex flex-col shrink-0 border-r border-[#5a5555]" style={{ width: HEAD_W }}>
+                             <div style={{ height: RULER_H }} className="border-b border-[#5a5555]" />
++                            {(["actor", "camera"] as const).map((lane) => (
++                                <div
++                                    key={lane}
++                                    className="flex items-center px-2 text-[11px] text-[#c9c3c3] border-b border-[#3a3535] bg-[#262424]"
++                                    style={{ height: KEY_H }}
++                                    title={lane === "actor" ? "Keys that move the whole character (drag it in the camera view)" : "Keys of the camera (move / zoom it in the camera view)"}
++                                >
++                                    {lane === "actor" ? "🧍 Character" : "🎥 Camera"}
++                                </div>
++                            ))}
+                             <div className="flex-1 overflow-hidden">
+                                 {seq.tracks.map((t, i) => (
+                                     <div
+@@ -472,6 +421,44 @@ export default function NlaEditor() {
+                                     ))}
+                                 </div>
+ 
++                                {/* character + camera keys */}
++                                {(["actor", "camera"] as const).map((lane) => (
++                                    <div
++                                        key={lane}
++                                        className="relative border-b border-[#3a3535] bg-[#262424]"
++                                        style={{ height: KEY_H, width }}
++                                        onPointerDown={() => st().selectKey(null)}
++                                    >
++                                        <div
++                                            className="absolute top-0 bottom-0 w-px bg-[#ff5252] pointer-events-none"
++                                            style={{ left: PAD + frame * ppf }}
++                                        />
++                                        {(lane === "actor" ? seq.actor : seq.camera).map((k) => {
++                                            const sel = selectedKey?.id === k.id;
++                                            return (
++                                                <div
++                                                    key={k.id}
++                                                    title={`frame ${k.frame}`}
++                                                    className={`absolute top-1/2 w-3 h-3 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize ${
++                                                        lane === "actor" ? "bg-[#6fc3ff]" : "bg-[#ff9f6f]"
++                                                    } ${sel ? "ring-2 ring-white" : "border border-black"}`}
++                                                    style={{ left: PAD + k.frame * ppf }}
++                                                    onPointerDown={(e) => {
++                                                        e.stopPropagation();
++                                                        e.preventDefault();
++                                                        st().stop();
++                                                        st().selectKey({ lane, id: k.id });
++                                                        st().selectStrip(null);
++                                                        setTab("strip");
++                                                        st().setFrame(k.frame);
++                                                        drag.current = { kind: "key", lane, id: k.id, x0: e.clientX, f0: k.frame };
++                                                    }}
++                                                />
++                                            );
++                                        })}
++                                    </div>
++                                ))}
++
+                                 {/* rows */}
+                                 <div ref={rowsRef} className="relative" style={{ width }}>
+                                     {seq.tracks.map((t) => (
+@@ -592,7 +579,18 @@ export default function NlaEditor() {
+ 
+                     {/* ---------- strip inspector ---------- */}
+                     <div className="shrink-0 w-60 border-l border-[#5a5555] p-2 overflow-auto flex flex-col gap-1.5">
+-                        {strip ? (
++                        <div className="flex gap-1 mb-1">
++                            <Btn active={tab === "strip"} onClick={() => setTab("strip")}>strip</Btn>
++                            <Btn active={tab === "bg"} onClick={() => setTab("bg")}>background</Btn>
++                            <Btn active={tab === "out"} onClick={() => setTab("out")}>output</Btn>
++                        </div>
++                        {tab === "bg" && seq ? (
++                            <NlaBackground seq={seq} />
++                        ) : tab === "out" && seq ? (
++                            <NlaOutput seq={seq} />
++                        ) : selectedKey && seq ? (
++                            <NlaKeyPanel seq={seq} />
++                        ) : strip ? (
+                             <>
+                                 <div className="text-xs font-semibold">Strip</div>
+                                 <Field label="animation">
+@@ -674,7 +672,8 @@ export default function NlaEditor() {
+                                     drag its edges to trim or loop it.
+                                 </p>
+                                 <p className="mb-2">Tracks higher up win over lower ones. Overlap two strips on different tracks and use fade in / out to cross-fade.</p>
+-                                <p>Space plays, S splits at the playhead, Delete removes the strip.</p>
++                                <p className="mb-2">Space plays, S splits at the playhead, Shift+D duplicates, Delete removes the strip.</p>
++                                <p>The camera view above makes the shot: drag the character or the camera in it to key them (blue and orange diamonds). Add pictures under “background” and export under “output”.</p>
+                             </div>
+                         )}
+                     </div>
+diff --git a/src/components/nla/NlaPanels.tsx b/src/components/nla/NlaPanels.tsx
+new file mode 100644
+index 0000000..7972b73
+--- /dev/null
++++ b/src/components/nla/NlaPanels.tsx
+@@ -0,0 +1,219 @@
++import { useMemo, useRef, useState } from "react";
++import { useNlaStore } from "../../store/nla-store";
++import { Btn, Field, Num, inputCls } from "./nla-ui";
++import type { Sequence } from "../../game/game-components/nla";
++import { prepareShot, sequenceGif } from "../../export/nla-render";
++import { recordVideoLazy, videoFormats } from "../../export/video-export";
++import { saveBlob } from "../../export/image-export";
++
++const st = () => useNlaStore.getState();
++
++/** the selected key of the character / camera rows */
++export function NlaKeyPanel({ seq }: { seq: Sequence }) {
++    const sel = useNlaStore((s) => s.selectedKey);
++    const key =
++        sel?.lane === "actor"
++            ? seq.actor.find((k) => k.id === sel.id)
++            : sel?.lane === "camera"
++              ? seq.camera.find((k) => k.id === sel.id)
++              : undefined;
++    if (!sel || !key) return null;
++    const cam = sel.lane === "camera";
++    const set = (p: Record<string, unknown>) => st().updateKey(sel.lane, sel.id, p);
++    const deg = (r: number) => Math.round(((r * 180) / Math.PI) * 10) / 10;
++    return (
++        <>
++            <div className="text-xs font-semibold">{cam ? "Camera key" : "Character key"}</div>
++            <Field label="frame">
++                <Num value={key.frame} min={0} onChange={(v) => set({ frame: v })} />
++            </Field>
++            <Field label="x">
++                <Num value={key.x} onChange={(v) => set({ x: v })} />
++            </Field>
++            <Field label="y">
++                <Num value={key.y} onChange={(v) => set({ y: v })} />
++            </Field>
++            {cam && (
++                <Field label="zoom">
++                    <Num value={(key as unknown as { zoom: number }).zoom} min={0.05} step={0.1} onChange={(v) => set({ zoom: v })} />
++                </Field>
++            )}
++            <Field label="turn (deg)">
++                <Num value={deg(key.rot)} onChange={(v) => set({ rot: (v * Math.PI) / 180 })} />
++            </Field>
++            <Field label="to next">
++                <select className={inputCls} value={key.interp} onChange={(e) => set({ interp: e.target.value })}>
++                    <option value="linear">Linear</option>
++                    <option value="smooth">Smooth</option>
++                    <option value="step">Hold</option>
++                </select>
++            </Field>
++            <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
++            <div className="text-[11px] text-[#878080]">
++                Drag the character or camera in the camera view to add keys on the playhead frame.
++            </div>
++        </>
++    );
++}
++
++/** background colour and picture layers */
++export function NlaBackground({ seq }: { seq: Sequence }) {
++    const file = useRef<HTMLInputElement>(null);
++    const addFiles = (files: FileList | null) => {
++        for (const f of Array.from(files ?? [])) {
++            const r = new FileReader();
++            r.onload = () => st().addLayer(f.name.replace(/\.[^.]+$/, ""), String(r.result));
++            r.readAsDataURL(f);
++        }
++    };
++    return (
++        <>
++            <div className="text-xs font-semibold">Background</div>
++            <Field label="colour">
++                <input
++                    type="color"
++                    value={seq.bg.color}
++                    onChange={(e) => st().update(seq.id, { bg: { ...seq.bg, color: e.target.value } })}
++                />
++            </Field>
++            <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ""))} />
++            <Btn title="Add a picture behind the character" onClick={() => file.current?.click()}>
++                + add picture…
++            </Btn>
++            {[...seq.bg.layers].reverse().map((l) => (
++                <div key={l.id} className="border border-[#5a5555] rounded p-1.5 flex flex-col gap-1">
++                    <div className="flex items-center gap-1">
++                        <span className="text-xs truncate flex-1" title={l.name}>
++                            {l.name}
++                        </span>
++                        <Btn title="Move to the front" onClick={() => st().moveLayer(l.id, 1)}>▲</Btn>
++                        <Btn title="Move to the back" onClick={() => st().moveLayer(l.id, -1)}>▼</Btn>
++                        <Btn title="Hide / show" active={l.hidden} onClick={() => st().updateLayer(l.id, { hidden: !l.hidden })}>👁</Btn>
++                        <Btn title="Remove" onClick={() => st().removeLayer(l.id)}>✕</Btn>
++                    </div>
++                    <Field label="x">
++                        <Num value={l.x} onChange={(v) => st().updateLayer(l.id, { x: v })} />
++                    </Field>
++                    <Field label="y">
++                        <Num value={l.y} onChange={(v) => st().updateLayer(l.id, { y: v })} />
++                    </Field>
++                    <Field label="scale">
++                        <Num value={l.scale} min={0.01} step={0.1} onChange={(v) => st().updateLayer(l.id, { scale: v })} />
++                    </Field>
++                    <Field label="parallax">
++                        <Num value={l.parallax} step={0.1} onChange={(v) => st().updateLayer(l.id, { parallax: v })} />
++                    </Field>
++                    <label className="flex items-center gap-1 text-xs cursor-pointer">
++                        <input type="checkbox" checked={l.tileX} onChange={(e) => st().updateLayer(l.id, { tileX: e.target.checked })} />
++                        repeat sideways
++                    </label>
++                </div>
++            ))}
++            <div className="text-[11px] text-[#878080] leading-relaxed">
++                Pictures are drawn first-to-last, the top of the list in front. Parallax 1 moves with the world, 0.5 is far away (moves half as much),
++                0 stays glued to the screen.
++            </div>
++        </>
++    );
++}
++
++/** picture size and video / GIF export */
++export function NlaOutput({ seq }: { seq: Sequence }) {
++    const formats = useMemo(() => videoFormats(), []);
++    const [formatId, setFormatId] = useState(formats[0]?.id ?? "");
++    const [scale, setScale] = useState(1);
++    const [fx, setFx] = useState(true);
++    const [repeat, setRepeat] = useState(1);
++    const [busy, setBusy] = useState(false);
++    const [msg, setMsg] = useState("");
++    const base = seq.name.replace(/[^\w.-]+/g, "_") || "sequence";
++    const opts = { scale: Math.max(0.1, scale), effects: fx, dropLoopFrame: seq.loop };
++
++    const run = async (kind: "video" | "gif") => {
++        setBusy(true);
++        setMsg("");
++        st().stop();
++        try {
++            await new Promise((r) => setTimeout(r, 20));
++            if (kind === "gif") {
++                setMsg("Rendering the GIF…");
++                const bytes = await sequenceGif(seq, opts, seq.loop, (d, t) => setMsg(`Rendering… ${Math.round((d / t) * 100)}%`));
++                await saveBlob(new Blob([bytes as BlobPart], { type: "image/gif" }), `${base}.gif`);
++                setMsg(`Saved ${base}.gif (${(bytes.length / 1024).toFixed(0)} KB)`);
++            } else {
++                const f = formats.find((x) => x.id === formatId) ?? formats[0];
++                if (!f) return setMsg("This webview can't record video. Use the GIF.");
++                const shot = await prepareShot(seq, opts);
++                const blob = await recordVideoLazy(
++                    shot.count,
++                    (i) => shot.draw(i),
++                    { fps: seq.fps, format: f, repeat },
++                    (d, t) => setMsg(`Recording… ${Math.round((d / t) * 100)}%`),
++                );
++                await saveBlob(blob, `${base}.${f.ext}`);
++                setMsg(`Saved ${base}.${f.ext} (${(blob.size / 1024).toFixed(0)} KB)`);
++            }
++        } catch (e) {
++            console.error(e);
++            setMsg("Could not export: " + (e as Error).message);
++        } finally {
++            setBusy(false);
++        }
++    };
++
++    return (
++        <>
++            <div className="text-xs font-semibold">Shot size</div>
++            <Field label="width">
++                <Num value={seq.width} min={16} max={4096} onChange={(v) => st().update(seq.id, { width: Math.round(v) })} />
++            </Field>
++            <Field label="height">
++                <Num value={seq.height} min={16} max={4096} onChange={(v) => st().update(seq.id, { height: Math.round(v) })} />
++            </Field>
++            <div className="flex gap-1 flex-wrap">
++                {[
++                    ["16:9", 1280, 720],
++                    ["9:16", 720, 1280],
++                    ["1:1", 1000, 1000],
++                    ["4:3", 1024, 768],
++                ].map(([n, w, h]) => (
++                    <Btn key={n as string} onClick={() => st().update(seq.id, { width: w as number, height: h as number })}>
++                        {n}
++                    </Btn>
++                ))}
++            </div>
++            <div className="text-xs font-semibold mt-2">Export the sequence</div>
++            <Field label="scale">
++                <Num value={scale} min={0.1} max={4} step={0.25} onChange={setScale} />
++            </Field>
++            <Field label="video">
++                <select className={inputCls} value={formatId} onChange={(e) => setFormatId(e.target.value)}>
++                    {formats.map((f) => (
++                        <option key={f.id} value={f.id}>
++                            {f.label}
++                        </option>
++                    ))}
++                </select>
++            </Field>
++            <Field label="repeat">
++                <Num value={repeat} min={1} max={20} onChange={(v) => setRepeat(Math.round(v))} />
++            </Field>
++            <label className="flex items-center gap-1 text-xs cursor-pointer">
++                <input type="checkbox" checked={fx} onChange={(e) => setFx(e.target.checked)} />
++                draw effects
++            </label>
++            <div className="flex gap-1">
++                <Btn disabled={busy || !formats.length} onClick={() => run("video")} title="Records the finished shot in real time">
++                    {busy ? "working…" : "export video"}
++                </Btn>
++                <Btn disabled={busy} onClick={() => run("gif")} title="Use a low scale for long shots: every frame is held in memory">
++                    export GIF
++                </Btn>
++            </div>
++            {msg && <div className="text-[11px] text-[#ffd54f]">{msg}</div>}
++            <div className="text-[11px] text-[#878080] leading-relaxed">
++                The video is {Math.round(seq.width * scale)}×{Math.round(seq.height * scale)} at {seq.fps} fps and takes as long as the sequence to record.
++            </div>
++        </>
++    );
++}
+diff --git a/src/components/nla/NlaViewport.tsx b/src/components/nla/NlaViewport.tsx
+new file mode 100644
+index 0000000..f85fb45
+--- /dev/null
++++ b/src/components/nla/NlaViewport.tsx
+@@ -0,0 +1,183 @@
++import { useEffect, useRef, useState } from "react";
++import { useNlaStore, bakedOf } from "../../store/nla-store";
++import { useLayoutStore, clamp } from "../../store/layout-store";
++import { actorAt } from "../../game/game-components/nla";
++import { cameraOf, drawShot } from "../../export/nla-render";
++import { FxPlayer } from "../../effects/player";
++import Resizer from "../Resizer";
++
++type Tool = "character" | "camera";
++type Drag = {
++    tool: Tool;
++    x0: number;
++    y0: number;
++    /** value when the drag began */
++    from: { x: number; y: number; rot: number; zoom: number; camRot: number };
++    frame: number;
++    rotating: boolean;
++    /** the camera centre when the drag began */
++    camStart: { x: number; y: number };
++};
++
++/**
++ * The camera view of the sequence: what the finished video shows (background, character, effects).
++ * Drag to move the character (it is keyed on the playhead as you go) or the camera; wheel zooms the camera.
++ */
++export default function NlaViewport() {
++    const open = useNlaStore((s) => s.open);
++    const layout = useLayoutStore();
++    const { inspectorW, previewW, previewTop, timelineH, leftW } = layout;
++    const canvas = useRef<HTMLCanvasElement>(null);
++    const [tool, setTool] = useState<Tool>("character");
++    const toolRef = useRef(tool);
++    toolRef.current = tool;
++    const player = useRef(new FxPlayer());
++    const drag = useRef<Drag | null>(null);
++    /** where the shot sits inside the canvas (letterboxed) */
++    const box = useRef({ ox: 0, oy: 0, k: 1 });
++    const st = () => useNlaStore.getState();
++
++    useEffect(() => {
++        if (!open) return;
++        let raf = 0;
++        const draw = () => {
++            raf = requestAnimationFrame(draw);
++            const el = canvas.current;
++            const ctx = el?.getContext("2d");
++            const s = st();
++            const seq = s.sequences.find((q) => q.id === s.selectedId);
++            if (!el || !ctx || !seq) return;
++            const dpr = window.devicePixelRatio || 1;
++            const cw = el.clientWidth;
++            const ch = el.clientHeight;
++            if (!cw || !ch) return;
++            if (el.width !== Math.round(cw * dpr) || el.height !== Math.round(ch * dpr)) {
++                el.width = Math.round(cw * dpr);
++                el.height = Math.round(ch * dpr);
++            }
++            const k = Math.min(cw / seq.width, ch / seq.height);
++            const ox = (cw - seq.width * k) / 2;
++            const oy = (ch - seq.height * k) / 2;
++            box.current = { ox, oy, k };
++            ctx.setTransform(1, 0, 0, 1, 0, 0);
++            ctx.fillStyle = "#1b1a1a";
++            ctx.fillRect(0, 0, el.width, el.height);
++            ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * ox, dpr * oy);
++            drawShot(ctx, seq.width, seq.height, seq, bakedOf(seq), s.frame, player.current);
++        };
++        raf = requestAnimationFrame(draw);
++        return () => cancelAnimationFrame(raf);
++    }, [open]);
++
++    // wheel zooms the camera (non-passive so the page does not scroll)
++    useEffect(() => {
++        const el = canvas.current;
++        if (!el || !open) return;
++        const wheel = (e: WheelEvent) => {
++            e.preventDefault();
++            const s = st();
++            const seq = s.sequences.find((q) => q.id === s.selectedId);
++            if (!seq) return;
++            const f = Math.round(s.frame);
++            const cam = cameraOf(seq, bakedOf(seq), f, seq.width, seq.height);
++            s.stop();
++            s.setCamera(f, { zoom: Math.max(0.05, cam.zoom * (e.deltaY > 0 ? 0.92 : 1.08)) }, cam);
++        };
++        el.addEventListener("wheel", wheel, { passive: false });
++        return () => el.removeEventListener("wheel", wheel);
++    }, [open]);
++
++    if (!open) return null;
++
++    const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
++        const s = st();
++        const seq = s.sequences.find((q) => q.id === s.selectedId);
++        if (!seq) return;
++        e.preventDefault();
++        e.currentTarget.setPointerCapture(e.pointerId);
++        s.stop();
++        const f = Math.round(s.frame);
++        const a = actorAt(seq.actor, f) ?? { x: 0, y: 0, rot: 0 };
++        const cam = cameraOf(seq, bakedOf(seq), f, seq.width, seq.height);
++        drag.current = {
++            tool: toolRef.current,
++            x0: e.clientX,
++            y0: e.clientY,
++            from: { x: a.x, y: a.y, rot: a.rot, zoom: cam.zoom, camRot: cam.rot },
++            frame: f,
++            rotating: e.shiftKey,
++            camStart: { x: cam.x, y: cam.y },
++        };
++        (document.activeElement as HTMLElement | null)?.blur();
++    };
++
++    const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
++        const d = drag.current;
++        if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
++        const s = st();
++        const seq = s.sequences.find((q) => q.id === s.selectedId);
++        if (!seq) return;
++        const k = box.current.k;
++        // pixels moved, in shot pixels, then in the world (undo the camera's roll and zoom)
++        const sx = (e.clientX - d.x0) / k;
++        const sy = (e.clientY - d.y0) / k;
++        const cam = cameraOf(seq, bakedOf(seq), d.frame, seq.width, seq.height);
++        const c = Math.cos(cam.rot);
++        const si = Math.sin(cam.rot);
++        const wx = (sx * c - sy * si) / cam.zoom;
++        const wy = (sx * si + sy * c) / cam.zoom;
++        if (d.tool === "character") {
++            if (d.rotating) s.setActor(d.frame, { rot: d.from.rot + sx * 0.01 });
++            else s.setActor(d.frame, { x: d.from.x + wx, y: d.from.y + wy });
++        } else if (d.rotating) {
++            s.setCamera(d.frame, { rot: d.from.camRot - sx * 0.005 }, cam);
++        } else {
++            // dragging the picture: the camera goes the other way
++            s.setCamera(d.frame, { x: d.camStart.x - wx, y: d.camStart.y - wy }, cam);
++        }
++    };
++
++    const btn = (active: boolean) =>
++        `text-xs rounded px-2 py-1 cursor-pointer ${active ? "bg-[#ffd54f] text-black" : "bg-[#4c4747] hover:bg-[#5d5757] text-white"}`;
++
++    return (
++        <div
++            className="absolute z-20 flex flex-col rounded-lg border-2 border-[#ffd54f] bg-[#2e2c2c]"
++            style={{
++                right: inspectorW + 8,
++                width: Math.min(previewW, window.innerWidth - leftW - inspectorW - 40),
++                top: previewTop,
++                bottom: timelineH + 16,
++            }}
++            onPointerDown={(e) => e.stopPropagation()}
++        >
++            <Resizer
++                edge="left"
++                onDrag={(dx) =>
++                    layout.set({ previewW: clamp(previewW - dx, 240, window.innerWidth - leftW - inspectorW - 40) })
++                }
++            />
++            <div className="flex items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-xs text-white">
++                <span className="font-semibold flex-1">CAMERA</span>
++                <button className={btn(tool === "character")} title="Drag to move the character (Shift = turn it). Keys the playhead frame." onClick={() => setTool("character")}>
++                    character
++                </button>
++                <button className={btn(tool === "camera")} title="Drag to move the camera (Shift = roll), wheel to zoom. Keys the playhead frame." onClick={() => setTool("camera")}>
++                    camera
++                </button>
++            </div>
++            <canvas
++                ref={canvas}
++                className={`flex-1 min-h-0 w-full touch-none ${tool === "camera" ? "cursor-grab" : "cursor-move"}`}
++                onPointerDown={down}
++                onPointerMove={move}
++                onPointerUp={() => (drag.current = null)}
++            />
++            <div className="px-2 py-1 border-t border-[#5a5555] text-[11px] text-[#878080]">
++                {tool === "character"
++                    ? "Drag to move the character, Shift-drag to turn it. Each drag keys the playhead frame."
++                    : "Drag to move the camera, wheel to zoom, Shift-drag to roll. Each change keys the playhead frame."}
++            </div>
++        </div>
++    );
++}
+diff --git a/src/components/nla/nla-ui.tsx b/src/components/nla/nla-ui.tsx
+new file mode 100644
+index 0000000..d1b56c4
+--- /dev/null
++++ b/src/components/nla/nla-ui.tsx
+@@ -0,0 +1,82 @@
++import { useEffect, useRef, useState } from "react";
++
++export const inputCls =
++    "bg-[#1f1d1d] text-white text-xs rounded px-1.5 py-1 border border-[#5a5555] w-full min-w-0";
++
++/** a number box: type, Enter / click away applies. Keys stay out of the editor behind. */
++export function Num({
++    value,
++    onChange,
++    step = 1,
++    min,
++    max,
++}: {
++    value: number;
++    onChange: (v: number) => void;
++    step?: number;
++    min?: number;
++    max?: number;
++}) {
++    const shown = (v: number) => String(Math.round(v * 1000) / 1000);
++    const [text, setText] = useState(shown(value));
++    const editing = useRef(false);
++    useEffect(() => {
++        if (!editing.current) setText(shown(value));
++    }, [value]);
++    const clampv = (n: number) => Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n));
++    return (
++        <input
++            className={inputCls}
++            type="number"
++            step={step}
++            value={text}
++            onFocus={() => (editing.current = true)}
++            onChange={(e) => {
++                setText(e.target.value);
++                const n = parseFloat(e.target.value);
++                if (Number.isFinite(n)) onChange(clampv(n));
++            }}
++            onBlur={() => {
++                editing.current = false;
++                setText(shown(value));
++            }}
++            onKeyDown={(e) => {
++                if (e.key === "Enter") e.currentTarget.blur();
++                e.stopPropagation();
++            }}
++        />
++    );
++}
++
++export const Btn = ({
++    children,
++    onClick,
++    title,
++    active,
++    disabled,
++}: {
++    children: React.ReactNode;
++    onClick: () => void;
++    title?: string;
++    active?: boolean;
++    disabled?: boolean;
++}) => (
++    <button
++        title={title}
++        disabled={disabled}
++        onClick={onClick}
++        className={`text-xs rounded px-2 py-1 cursor-pointer disabled:opacity-40 disabled:cursor-default ${
++            active ? "bg-[#ffd54f] text-black" : "bg-[#3a3535] hover:bg-[#4a4545] text-white"
++        }`}
++    >
++        {children}
++    </button>
++);
++
++export const Field = ({ label, children }: { label: string; children: React.ReactNode }) => (
++    <label className="flex items-center gap-2 text-xs text-[#c9c3c3]">
++        <span className="w-20 shrink-0">{label}</span>
++        {children}
++    </label>
++);
++
+diff --git a/src/components/tab/Tab.tsx b/src/components/tab/Tab.tsx
+index 852c31f..81f1799 100644
+--- a/src/components/tab/Tab.tsx
++++ b/src/components/tab/Tab.tsx
+@@ -10,6 +10,7 @@ import {
+ import { useViewStore } from "../../store/view-store";
+ import { useEffectsStore } from "../../store/effects-store";
+ import { useNlaStore } from "../../store/nla-store";
++import { useLayoutStore } from "../../store/layout-store";
+ import ExportDialog from "../timelines/ExportDialog";
+ import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+ 
+@@ -25,6 +26,21 @@ export default function Tab() {
+     const [ghost, setGhost] = useState(false);
+     const split = useViewStore((s) => s.split);
+     const [exporting, setExporting] = useState(false);
++    const leftPanel = useRef<HTMLDivElement>(null);
++
++    // the panels beside this one start where it ends (its width depends on its buttons)
++    useEffect(() => {
++        const el = leftPanel.current;
++        if (!el) return;
++        const measure = () => {
++            const w = Math.ceil(el.getBoundingClientRect().right) + 8;
++            if (w !== useLayoutStore.getState().leftW) useLayoutStore.getState().set({ leftW: w });
++        };
++        measure();
++        const ro = new ResizeObserver(measure);
++        ro.observe(el);
++        return () => ro.disconnect();
++    }, []);
+     useEffect(() => {
+         EventBus.on("ghost-changed", setGhost);
+         return () => {
+@@ -91,7 +107,10 @@ export default function Tab() {
+ 
+     return (
+         <>
+-            <div className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center ">
++            <div
++                ref={leftPanel}
++                className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center "
++            >
+                 <div className="bg-[#2e2c2c] w-full p-3 h-[99%] rounded-lg flex flex-col border-2 border-[#878080] gap-3 overflow-y-auto">
+                     <div className="flex flex-col gap-1">
+                         {modeButton("setup", "Setup")}
+diff --git a/src/components/timelines/Timeline.tsx b/src/components/timelines/Timeline.tsx
+index caee673..20eb67e 100644
+--- a/src/components/timelines/Timeline.tsx
++++ b/src/components/timelines/Timeline.tsx
+@@ -128,7 +128,7 @@ export default function Timeline() {
+     // pose mode, or the split view's pose side
+     const split = useViewStore((s) => s.split);
+     const layout = useLayoutStore();
+-    const { inspectorW, timelineH } = layout;
++    const { inspectorW, timelineH, leftW } = layout;
+     const posing = mode === "pose" || split;
+     const cur = Math.round(frame);
+     const scrollRef = useRef<HTMLDivElement>(null);
+@@ -358,7 +358,7 @@ export default function Timeline() {
+     return (
+         <div
+             className="absolute bottom-2 z-10"
+-            style={{ left: "8.5rem", right: inspectorW + 8 }}
++            style={{ left: leftW, right: inspectorW + 8 }}
+         >
+             {!collapsed && (
+                 <Resizer
+diff --git a/src/export/export-animation.ts b/src/export/export-animation.ts
+index 74d3faf..87759a3 100644
+--- a/src/export/export-animation.ts
++++ b/src/export/export-animation.ts
+@@ -7,7 +7,7 @@ import { useObjectsStore } from "../store/object-store";
+ import { useEffectsStore } from "../store/effects-store";
+ import { PARAM_BY_KEY } from "../effects/clip";
+ import { animation, type FxClip } from "../game/game-components/animation";
+-import { useNlaStore } from "../store/nla-store";
++import { rootIds, useNlaStore } from "../store/nla-store";
+ import { bakeSequence } from "../game/game-components/nla";
+ import { isDesktop, desktopSaveText } from "../platform/desktop";
+ import {
+@@ -308,7 +308,7 @@ export function buildExport(options: ExportOptions): ExportResult {
+         if (!q.tracks.some((t) => t.strips.length)) continue;
+         let n = q.name;
+         for (let i = 2; allAnims[n]; i++) n = `${q.name} ${i}`;
+-        allAnims[n] = bakeSequence(q, allAnims, animation.kindOf);
++        allAnims[n] = bakeSequence(q, allAnims, animation.kindOf, rootIds());
+     }
+ 
+     // ---------- bones (parents first) ----------
+diff --git a/src/export/nla-render.ts b/src/export/nla-render.ts
+new file mode 100644
+index 0000000..8cac414
+--- /dev/null
++++ b/src/export/nla-render.ts
+@@ -0,0 +1,214 @@
++import { lookAt, sample, type AnimData } from "../game/game-components/animation";
++import { cameraAt, sequenceEnd, type Camera, type Sequence } from "../game/game-components/nla";
++import { drawPreview, previewScene, stretched } from "../game/game-components/preview";
++import { FxPlayer, type ClipSource } from "../effects/player";
++import { drawEffect } from "../effects/effect";
++import { Rect } from "../game/game-components/objects/objetcs/Rect";
++import { useObjectsStore } from "../store/object-store";
++import { bakedOf } from "../store/nla-store";
++import { encodeGif } from "./gif";
++
++/**
++ * Draws one picture of a sequence: background, then the character and its effects seen through the camera.
++ * The NLA viewport and the video / GIF export both use it, so what you see is what you get.
++ */
++
++const images = new Map<string, HTMLImageElement>();
++/** a decoded background image, or null while it still loads */
++export function bgImage(src: string): HTMLImageElement | null {
++    let img = images.get(src);
++    if (!img) {
++        img = new Image();
++        img.src = src;
++        images.set(src, img);
++    }
++    return img.complete && img.naturalWidth ? img : null;
++}
++
++/** wait until every background picture of the sequence is decoded (before exporting) */
++export async function loadBackgrounds(seq: Sequence) {
++    for (const l of seq.bg.layers) {
++        bgImage(l.src);
++        try {
++            await images.get(l.src)?.decode();
++        } catch {
++            /* a broken picture is simply not drawn */
++        }
++    }
++}
++
++const sourceOf = (seq: Sequence, baked: AnimData): ClipSource => ({
++    name: `seq:${seq.id}`,
++    fps: seq.fps,
++    end: baked.end,
++    tracks: baked.tracks,
++    fx: baked.fx,
++});
++
++const poseAt = (baked: AnimData, g: number) => (b: { id: string }) =>
++    (baked.tracks[b.id] && sample(baked.tracks[b.id], g)) || { rot: 0, x: 0, y: 0 };
++
++/** the character at sequence frame g */
++export function sceneAtFrame(baked: AnimData, g: number) {
++    return previewScene(
++        useObjectsStore.getState().objects,
++        poseAt(baked, g) as never,
++        (r) => {
++            const keys = baked.tracks[r.id];
++            return keys?.length ? lookAt(keys, g) : null;
++        },
++    );
++}
++
++const autoCams = new WeakMap<AnimData, Map<string, Camera>>();
++/** a camera that shows the whole character through the sequence (used while the camera has no keys) */
++export function autoCamera(baked: AnimData, W: number, H: number): Camera {
++    let m = autoCams.get(baked);
++    if (!m) autoCams.set(baked, (m = new Map()));
++    const k = `${W}x${H}`;
++    const hit = m.get(k);
++    if (hit) return hit;
++    const box = [Infinity, Infinity, -Infinity, -Infinity];
++    const stepN = Math.max(1, Math.floor(baked.end / 12));
++    for (let f = 0; f <= baked.end; f += stepN)
++        for (const p of sceneAtFrame(baked, f).parts)
++            for (const q of stretched(p)) {
++                box[0] = Math.min(box[0], q.x);
++                box[1] = Math.min(box[1], q.y);
++                box[2] = Math.max(box[2], q.x);
++                box[3] = Math.max(box[3], q.y);
++            }
++    let cam: Camera = { x: 0, y: 0, zoom: 1, rot: 0 };
++    if (isFinite(box[0])) {
++        const bw = Math.max(1, box[2] - box[0]);
++        const bh = Math.max(1, box[3] - box[1]);
++        cam = {
++            x: (box[0] + box[2]) / 2,
++            y: (box[1] + box[3]) / 2,
++            zoom: Math.min(3, (W * 0.8) / bw, (H * 0.7) / bh),
++            rot: 0,
++        };
++    }
++    m.set(k, cam);
++    return cam;
++}
++
++/** the camera at frame g: its keys, or the automatic one */
++export function cameraOf(seq: Sequence, baked: AnimData, g: number, W: number, H: number): Camera {
++    const k = seq.camera.length ? cameraAt(seq.camera, g) : null;
++    return k ? { x: k.x, y: k.y, zoom: k.zoom, rot: k.rot } : autoCamera(baked, W, H);
++}
++
++const textures = () =>
++    useObjectsStore.getState().objects.find((x): x is Rect => x instanceof Rect)?.scene.textures;
++
++/** draw the picture of frame `g` into a W x H area of the context (at its current origin) */
++export function drawShot(
++    ctx: CanvasRenderingContext2D,
++    W: number,
++    H: number,
++    seq: Sequence,
++    baked: AnimData,
++    g: number,
++    player: FxPlayer | null,
++) {
++    ctx.save();
++    ctx.beginPath();
++    ctx.rect(0, 0, W, H);
++    ctx.clip();
++    ctx.fillStyle = seq.bg.color;
++    ctx.fillRect(0, 0, W, H);
++    const cam = cameraOf(seq, baked, g, W, H);
++
++    // background pictures, back to front, each with its own parallax
++    for (const l of seq.bg.layers) {
++        if (l.hidden) continue;
++        const img = bgImage(l.src);
++        if (!img) continue;
++        const p = l.parallax;
++        const z = 1 + (cam.zoom - 1) * p;
++        ctx.save();
++        ctx.translate(W / 2, H / 2);
++        ctx.rotate(-cam.rot * p);
++        ctx.scale(z, z);
++        ctx.translate(-cam.x * p, -cam.y * p);
++        ctx.translate(l.x, l.y);
++        ctx.scale(l.scale, l.scale);
++        const w = img.naturalWidth;
++        const h = img.naturalHeight;
++        if (l.tileX) {
++            const span = Math.hypot(W, H) / 2 / (z * l.scale);
++            const cx = (cam.x * p - l.x) / l.scale;
++            const k0 = Math.floor((cx - span + w / 2) / w);
++            const k1 = Math.ceil((cx + span + w / 2) / w);
++            for (let k = k0; k <= k1 && k - k0 < 300; k++) ctx.drawImage(img, k * w - w / 2, -h / 2);
++        } else ctx.drawImage(img, -w / 2, -h / 2);
++        ctx.restore();
++    }
++
++    // the world through the camera
++    ctx.save();
++    ctx.translate(W / 2, H / 2);
++    ctx.rotate(-cam.rot);
++    ctx.scale(cam.zoom, cam.zoom);
++    ctx.translate(-cam.x, -cam.y);
++    const tex = textures();
++    drawPreview(
++        ctx,
++        sceneAtFrame(baked, g).parts,
++        (key) => (tex?.exists(key) ? ((tex.get(key).getSourceImage() as HTMLImageElement) ?? null) : null),
++        0.6 / cam.zoom,
++    );
++    if (player) for (const p of player.at(g, sourceOf(seq, baked))) drawEffect(ctx, p.sim, p.origin, p.tint);
++    ctx.restore();
++    ctx.restore();
++}
++
++export type ShotOptions = { scale: number; effects: boolean; dropLoopFrame: boolean };
++
++const frameCount = (seq: Sequence, o: ShotOptions) => {
++    const end = sequenceEnd(seq);
++    return seq.loop && o.dropLoopFrame && end > 1 ? end : end + 1;
++};
++
++/** a ready-to-draw shot: `draw(i)` returns a canvas holding frame i (the same canvas every time) */
++export async function prepareShot(seq: Sequence, o: ShotOptions) {
++    await loadBackgrounds(seq);
++    const baked = bakedOf(seq);
++    const W = Math.max(2, Math.round(seq.width * o.scale));
++    const H = Math.max(2, Math.round(seq.height * o.scale));
++    const count = frameCount(seq, o);
++    const player = o.effects ? new FxPlayer() : null;
++    const c = document.createElement("canvas");
++    c.width = W;
++    c.height = H;
++    const ctx = c.getContext("2d")!;
++    return {
++        width: W,
++        height: H,
++        count,
++        draw(i: number) {
++            ctx.setTransform(1, 0, 0, 1, 0, 0);
++            ctx.clearRect(0, 0, W, H);
++            ctx.setTransform(o.scale, 0, 0, o.scale, 0, 0);
++            drawShot(ctx, seq.width, seq.height, seq, baked, i, player);
++            return c;
++        },
++    };
++}
++
++/** the whole sequence as a GIF (keep the scale low: every frame is held in memory) */
++export async function sequenceGif(seq: Sequence, o: ShotOptions, loop: boolean, onProgress?: (d: number, t: number) => void) {
++    const shot = await prepareShot(seq, o);
++    const frames: HTMLCanvasElement[] = [];
++    for (let i = 0; i < shot.count; i++) {
++        const copy = document.createElement("canvas");
++        copy.width = shot.width;
++        copy.height = shot.height;
++        copy.getContext("2d")!.drawImage(shot.draw(i), 0, 0);
++        frames.push(copy);
++        onProgress?.(i + 1, shot.count);
++        if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
++    }
++    return encodeGif(frames, { fps: seq.fps, transparent: false, loop });
++}
+diff --git a/src/export/video-export.ts b/src/export/video-export.ts
+index cd95f63..084ed98 100644
+--- a/src/export/video-export.ts
++++ b/src/export/video-export.ts
+@@ -67,3 +67,51 @@ export async function recordVideo(
+     stream.getTracks().forEach((t) => t.stop());
+     return new Blob(chunks, { type: opts.format.mime.split(";")[0] });
+ }
++
++/**
++ * Like recordVideo, but frames are drawn one at a time by `draw` (a long video never sits in memory).
++ * `draw(i)` returns the canvas to show for frame i; it may reuse one canvas.
++ */
++export async function recordVideoLazy(
++    count: number,
++    draw: (i: number) => HTMLCanvasElement | Promise<HTMLCanvasElement>,
++    opts: { fps: number; format: VideoFormat; repeat: number },
++    onProgress?: (done: number, total: number) => void,
++): Promise<Blob> {
++    const first = await draw(0);
++    const w = first.width + (first.width % 2);
++    const h = first.height + (first.height % 2);
++    const view = document.createElement("canvas");
++    view.width = w;
++    view.height = h;
++    const ctx = view.getContext("2d")!;
++    const stream = view.captureStream(0);
++    const track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
++    if (!track.requestFrame) throw new Error("This webview can't record a canvas.");
++    const rec = new MediaRecorder(stream, {
++        mimeType: opts.format.mime,
++        videoBitsPerSecond: Math.min(40_000_000, Math.max(2_000_000, Math.round(w * h * opts.fps * 0.2))),
++    });
++    const chunks: Blob[] = [];
++    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
++    const finished = new Promise<void>((res) => (rec.onstop = () => res()));
++    const total = count * Math.max(1, opts.repeat);
++    const gap = 1000 / opts.fps;
++    rec.start();
++    const t0 = performance.now();
++    for (let i = 0; i < total; i++) {
++        // effects are simulated in order, so a repeat draws the frames again from the start
++        const c = i === 0 ? first : await draw(i % count);
++        ctx.fillStyle = "#000";
++        ctx.fillRect(0, 0, w, h);
++        ctx.drawImage(c, 0, 0);
++        track.requestFrame();
++        onProgress?.(i + 1, total);
++        const wait = t0 + (i + 1) * gap - performance.now();
++        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
++    }
++    rec.stop();
++    await finished;
++    stream.getTracks().forEach((t) => t.stop());
++    return new Blob(chunks, { type: opts.format.mime.split(";")[0] });
++}
+diff --git a/src/game/game-components/nla.ts b/src/game/game-components/nla.ts
+index bb4b586..d148a3f 100644
+--- a/src/game/game-components/nla.ts
++++ b/src/game/game-components/nla.ts
+@@ -1,4 +1,4 @@
+-import { lerpAngle, lookAt, sample, type AnimData, type AnimEvent, type FxClip, type Key } from "./animation";
++import { lerpAngle, lookAt, sample, type AnimData, type AnimEvent, type FxClip, type Interp, type Key } from "./animation";
+ import { DEFAULT_LOOK, type Look } from "./look";
+ 
+ /**
+@@ -35,14 +35,67 @@ export type Strip = {
+ 
+ export type NlaTrack = { id: string; name: string; mute: boolean; strips: Strip[] };
+ 
++/** a keyed move of the whole character (added to its root bones; IK targets move with it) */
++export type ActorKey = { id: string; frame: number; x: number; y: number; rot: number; interp: Interp };
++/** a keyed camera: the world point in the middle of the shot, zoom, roll (radians) */
++export type CamKey = { id: string; frame: number; x: number; y: number; zoom: number; rot: number; interp: Interp };
++
++/** a picture behind the character */
++export type BgLayer = {
++    id: string;
++    name: string;
++    /** data URL of the image */
++    src: string;
++    /** where its centre sits in the world, and its size multiplier */
++    x: number;
++    y: number;
++    scale: number;
++    /** 1 = moves with the world, 0 = glued to the screen, 0.5 = half speed (distant) */
++    parallax: number;
++    /** repeat sideways without end */
++    tileX: boolean;
++    hidden: boolean;
++};
++
+ export type Sequence = {
+     id: string;
+     name: string;
+     fps: number;
+     loop: boolean;
+     tracks: NlaTrack[];
++    actor: ActorKey[];
++    camera: CamKey[];
++    bg: { color: string; layers: BgLayer[] };
++    /** size of the finished picture / video */
++    width: number;
++    height: number;
+ };
+ 
++export type Camera = { x: number; y: number; zoom: number; rot: number };
++
++const ease = (k: { interp: Interp }, t: number) => (k.interp === "smooth" ? t * t * (3 - 2 * t) : t);
++
++/** blend two numeric keys; `angle` fields take the short way round */
++function blendKeys<T extends { frame: number; interp: Interp }>(keys: T[], f: number, num: (keyof T)[], angle: (keyof T)[]): T | null {
++    const n = keys.length;
++    if (!n) return null;
++    if (f <= keys[0].frame) return keys[0];
++    if (f >= keys[n - 1].frame) return keys[n - 1];
++    let i = 0;
++    while (keys[i + 1].frame <= f) i++;
++    const a = keys[i];
++    const b = keys[i + 1];
++    if (a.interp === "step") return a;
++    const t = ease(a, (f - a.frame) / (b.frame - a.frame));
++    const out = { ...a };
++    for (const k of num) (out[k] as number) = (a[k] as number) + ((b[k] as number) - (a[k] as number)) * t;
++    for (const k of angle) (out[k] as number) = lerpAngle(a[k] as number, b[k] as number, t);
++    return out;
++}
++
++export const actorAt = (keys: ActorKey[], f: number) => blendKeys(keys, f, ["x", "y"], ["rot"]);
++export const cameraAt = (keys: CamKey[], f: number) => blendKeys(keys, f, ["x", "y", "zoom"], ["rot"]);
++
+ export type Kind = "bone" | "ik" | "look" | null;
+ 
+ export type Evaluated = {
+@@ -62,6 +115,8 @@ export const stripEnd = (s: Strip) => s.start + stripLength(s);
+ /** last frame used by any strip */
+ export function sequenceEnd(seq: Sequence): number {
+     let end = 0;
++    for (const k of seq.actor ?? []) end = Math.max(end, k.frame);
++    for (const k of seq.camera ?? []) end = Math.max(end, k.frame);
+     for (const t of seq.tracks) for (const s of t.strips) end = Math.max(end, stripEnd(s));
+     return Math.max(1, Math.ceil(end - EPS));
+ }
+@@ -95,6 +150,8 @@ export function evaluate(
+     anims: Record<string, AnimData>,
+     g: number,
+     kindOf: (id: string) => Kind,
++    /** ids of the root bones: the character's own move is added to them */
++    roots: string[] = [],
+ ): Evaluated {
+     const out: Evaluated = { bones: {}, iks: {}, looks: {} };
+     const sololess = seq.tracks;
+@@ -151,6 +208,18 @@ export function evaluate(
+             }
+         }
+     }
++    const a = seq.actor?.length ? actorAt(seq.actor, g) : null;
++    if (a) {
++        for (const id of roots) {
++            const cur = out.bones[id] ?? { rot: 0, x: 0, y: 0 };
++            out.bones[id] = { rot: cur.rot + a.rot, x: cur.x + a.x, y: cur.y + a.y };
++        }
++        // IK targets live in the world: they travel with the character
++        for (const id of Object.keys(out.iks)) {
++            const p = out.iks[id];
++            out.iks[id] = { ...p, x: p.x + a.x, y: p.y + a.y, px: p.px === undefined ? p.px : p.px + a.x, py: p.py === undefined ? p.py : p.py + a.y };
++        }
++    }
+     return out;
+ }
+ 
+@@ -189,12 +258,13 @@ export function bakeSequence(
+     seq: Sequence,
+     anims: Record<string, AnimData>,
+     kindOf: (id: string) => Kind,
++    roots: string[] = [],
+ ): AnimData {
+     const end = sequenceEnd(seq);
+     const tracks: Record<string, Key[]> = {};
+     const looks = new Set<string>();
+     for (let f = 0; f <= end; f++) {
+-        const ev = evaluate(seq, anims, f, kindOf);
++        const ev = evaluate(seq, anims, f, kindOf, roots);
+         for (const [id, p] of Object.entries(ev.bones)) {
+             (tracks[id] ??= []).push({ frame: f, rot: p.rot, x: p.x, y: p.y, interp: "linear" });
+         }
+diff --git a/src/store/layout-store.ts b/src/store/layout-store.ts
+index 0d3cd53..10eab00 100644
+--- a/src/store/layout-store.ts
++++ b/src/store/layout-store.ts
+@@ -11,6 +11,8 @@ type Sizes = {
+     previewTop: number;
+     /** timeline height */
+     timelineH: number;
++    /** width of the tool panel on the left (measured, so panels beside it never overlap it) */
++    leftW: number;
+ };
+ 
+ const DEFAULTS: Sizes = {
+@@ -19,6 +21,7 @@ const DEFAULTS: Sizes = {
+     previewW: Math.round((window.innerWidth * 0.8 - 152) / 2),
+     previewTop: 8,
+     timelineH: 250,
++    leftW: 136,
+ };
+ 
+ const KEY = "skeletor-layout";
+diff --git a/src/store/nla-store.ts b/src/store/nla-store.ts
+index 85c1616..f82b503 100644
+--- a/src/store/nla-store.ts
++++ b/src/store/nla-store.ts
+@@ -17,6 +17,35 @@ import {
+     type NlaTrack,
+ } from "../game/game-components/nla";
+ import { useObjectsStore } from "./object-store";
++import { Bone } from "../game/game-components/objects/objetcs/Bone";
++import {
++    actorAt,
++    type ActorKey,
++    type BgLayer,
++    type Camera,
++    type CamKey,
++} from "../game/game-components/nla";
++
++/** ids of the root bones (the character's own move is added to them) */
++export function rootIds(): string[] {
++    return useObjectsStore
++        .getState()
++        .objects.filter((o): o is Bone => o instanceof Bone && o.alive && !o.parent)
++        .map((b) => b.id);
++}
++
++const bakedCache = new WeakMap<Sequence, { sig: unknown[]; data: AnimData }>();
++/** the sequence as an ordinary animation, kept until the sequence or any animation changes */
++export function bakedOf(q: Sequence): AnimData {
++    const st = useAnimationStore.getState();
++    const roots = rootIds();
++    const sig = [st.animations, st.tracks, st.events, st.fx, st.currentName, st.end, st.fps, roots.join()];
++    const hit = bakedCache.get(q);
++    if (hit && hit.sig.every((v, i) => v === sig[i])) return hit.data;
++    const data = bakeSequence(q, liveAnimations(), animation.kindOf, roots);
++    bakedCache.set(q, { sig, data });
++    return data;
++}
+ 
+ /** every animation, the open one from its working fields (cheap: nothing is copied) */
+ export function liveAnimations(): Record<string, AnimData> {
+@@ -39,6 +68,8 @@ type NlaStore = {
+     selectedId: string | null;
+     selectedStrip: string | null;
+     selectedTrack: string | null;
++    /** the selected key of the character / camera rows */
++    selectedKey: { lane: "actor" | "camera"; id: string } | null;
+     open: boolean;
+     frame: number;
+     playing: boolean;
+@@ -59,6 +90,17 @@ type NlaStore = {
+     /** move / resize a strip; refuses (returns false) when it would overlap a strip on that track */
+     placeStrip: (id: string, trackId: string, patch: Partial<Strip>) => boolean;
+     removeStrip: (id: string) => void;
++    duplicateStrip: (id: string) => void;
++    selectKey: (k: NlaStore["selectedKey"]) => void;
++    /** set values of the character's key on `frame` (made from the current motion when there is none) */
++    setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
++    setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
++    updateKey: (lane: "actor" | "camera", id: string, patch: Partial<Omit<ActorKey & CamKey, "id">>) => void;
++    removeKey: (lane: "actor" | "camera", id: string) => void;
++    addLayer: (name: string, src: string) => void;
++    updateLayer: (id: string, patch: Partial<Omit<BgLayer, "id">>) => void;
++    removeLayer: (id: string) => void;
++    moveLayer: (id: string, dir: -1 | 1) => void;
+     splitStrip: () => void;
+     setFrame: (f: number) => void;
+     play: () => void;
+@@ -78,6 +120,11 @@ export const newSequence = (name: string): Sequence => ({
+     fps: 24,
+     loop: true,
+     tracks: [newTrack("Track 2"), newTrack("Track 1")],
++    actor: [],
++    camera: [],
++    bg: { color: "#2b3a4a", layers: [] },
++    width: 1280,
++    height: 720,
+ });
+ 
+ const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+@@ -110,6 +157,39 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+         fps: Math.min(240, Math.max(1, Math.round(num(raw.fps, 24)))),
+         loop: raw.loop !== false,
+         tracks: tracks.length ? tracks : [newTrack("Track 1")],
++        actor: (raw.actor ?? []).map((k) => ({
++            id: k.id ?? newId("ak"),
++            frame: num(k.frame, 0),
++            x: num(k.x, 0),
++            y: num(k.y, 0),
++            rot: num(k.rot, 0),
++            interp: k.interp ?? "linear",
++        })),
++        camera: (raw.camera ?? []).map((k) => ({
++            id: k.id ?? newId("ck"),
++            frame: num(k.frame, 0),
++            x: num(k.x, 0),
++            y: num(k.y, 0),
++            zoom: Math.max(0.05, num(k.zoom, 1)),
++            rot: num(k.rot, 0),
++            interp: k.interp ?? "linear",
++        })),
++        bg: {
++            color: raw.bg?.color ?? "#2b3a4a",
++            layers: (raw.bg?.layers ?? []).map((l) => ({
++                id: l.id ?? newId("bg"),
++                name: l.name ?? "layer",
++                src: l.src ?? "",
++                x: num(l.x, 0),
++                y: num(l.y, 0),
++                scale: num(l.scale, 1),
++                parallax: num(l.parallax, 1),
++                tileX: !!l.tileX,
++                hidden: !!l.hidden,
++            })),
++        },
++        width: Math.min(4096, Math.max(16, Math.round(num(raw.width, 1280)))),
++        height: Math.min(4096, Math.max(16, Math.round(num(raw.height, 720)))),
+     };
+ }
+ 
+@@ -145,7 +225,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+     const show = () => {
+         const q = current(get());
+         if (!q || !useObjectsStore.getState()) return;
+-        animation.applyResolved(evaluate(q, liveAnimations(), get().frame, animation.kindOf));
++        animation.applyResolved(evaluate(q, liveAnimations(), get().frame, animation.kindOf, rootIds()));
+     };
+ 
+     return {
+@@ -153,6 +233,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         selectedId: null,
+         selectedStrip: null,
+         selectedTrack: null,
++        selectedKey: null,
+         open: false,
+         frame: 0,
+         playing: false,
+@@ -169,7 +250,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         },
+         select: (selectedId) => {
+             get().stop();
+-            set({ selectedId, selectedStrip: null, selectedTrack: null, frame: 0 });
++            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, frame: 0 });
+             show();
+         },
+         selectStrip: (selectedStrip) => set({ selectedStrip }),
+@@ -301,6 +382,109 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             set((s) => (s.selectedStrip === id ? { selectedStrip: null } : s));
+             show();
+         },
++        duplicateStrip: (id) => {
++            const q = current(get());
++            const track = q?.tracks.find((t) => t.strips.some((s) => s.id === id));
++            const src = track?.strips.find((s) => s.id === id);
++            if (!q || !track || !src) return;
++            const copy: Strip = { ...src, id: newId("st") };
++            // right after the original, or the first free place after it on the track
++            copy.start = freeStart(track, stripEnd(src), stripLength(src));
++            edit((s) => ({
++                ...s,
++                tracks: s.tracks.map((t) => (t.id === track.id ? { ...t, strips: [...t.strips, copy] } : t)),
++            }));
++            set({ selectedStrip: copy.id });
++            show();
++        },
++        selectKey: (selectedKey) => set({ selectedKey }),
++        setActor: (frame, patch) => {
++            const q = current(get());
++            if (!q) return;
++            const f = Math.round(frame);
++            const at = q.actor.find((k) => k.frame === f);
++            const base = actorAt(q.actor, f) ?? { x: 0, y: 0, rot: 0, interp: "linear" as const };
++            const next: ActorKey = {
++                id: at?.id ?? newId("ak"),
++                frame: f,
++                x: base.x,
++                y: base.y,
++                rot: base.rot,
++                interp: at?.interp ?? "linear",
++                ...patch,
++            };
++            edit((s) => ({
++                ...s,
++                actor: [...s.actor.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
++            }));
++            set({ selectedKey: { lane: "actor", id: next.id } });
++            show();
++        },
++        setCamera: (frame, patch, baseCam) => {
++            const q = current(get());
++            if (!q) return;
++            const f = Math.round(frame);
++            const at = q.camera.find((k) => k.frame === f);
++            const next: CamKey = {
++                id: at?.id ?? newId("ck"),
++                frame: f,
++                x: baseCam.x,
++                y: baseCam.y,
++                zoom: baseCam.zoom,
++                rot: baseCam.rot,
++                interp: at?.interp ?? "smooth",
++                ...patch,
++            };
++            edit((s) => ({
++                ...s,
++                camera: [...s.camera.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
++            }));
++            set({ selectedKey: { lane: "camera", id: next.id } });
++        },
++        updateKey: (lane, id, patch) => {
++            edit((q) => {
++                const key = lane === "actor" ? "actor" : "camera";
++                const list = q[key] as (ActorKey & CamKey)[];
++                const old = list.find((k) => k.id === id);
++                if (!old) return q;
++                const next = { ...old, ...patch };
++                if (patch.frame !== undefined) next.frame = Math.max(0, Math.round(patch.frame));
++                if (next.zoom !== undefined && "zoom" in old) next.zoom = Math.max(0.05, next.zoom);
++                const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
++                    (a, b) => a.frame - b.frame,
++                );
++                return { ...q, [key]: merged };
++            });
++            show();
++        },
++        removeKey: (lane, id) => {
++            edit((q) => (lane === "actor" ? { ...q, actor: q.actor.filter((k) => k.id !== id) } : { ...q, camera: q.camera.filter((k) => k.id !== id) }));
++            set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
++            show();
++        },
++        addLayer: (name, src) =>
++            edit((q) => ({
++                ...q,
++                bg: {
++                    ...q.bg,
++                    layers: [
++                        ...q.bg.layers,
++                        { id: newId("bg"), name, src, x: 0, y: 0, scale: 1, parallax: 1, tileX: false, hidden: false },
++                    ],
++                },
++            })),
++        updateLayer: (id, patch) =>
++            edit((q) => ({ ...q, bg: { ...q.bg, layers: q.bg.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)) } })),
++        removeLayer: (id) => edit((q) => ({ ...q, bg: { ...q.bg, layers: q.bg.layers.filter((l) => l.id !== id) } })),
++        moveLayer: (id, dir) =>
++            edit((q) => {
++                const a = [...q.bg.layers];
++                const i = a.findIndex((l) => l.id === id);
++                const j = i + dir;
++                if (i < 0 || j < 0 || j >= a.length) return q;
++                [a[i], a[j]] = [a[j], a[i]];
++                return { ...q, bg: { ...q.bg, layers: a } };
++            }),
+         /** cut the selected strip in two at the playhead */
+         splitStrip: () => {
+             const st = get();
+@@ -396,7 +580,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         bake: () => {
+             const q = current(get());
+             if (!q) return null;
+-            const data = bakeSequence(q, liveAnimations(), animation.kindOf);
++            const data = bakedOf(q);
+             return animation.addAnimation(q.name, data);
+         },
+         load: (list) => {
+-- 
+2.43.0
+

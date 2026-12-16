@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { IKConstraint } from "../../game/game-components/ik";
+import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 import { useObjectsStore } from "../../store/object-store";
 import {
     animation,
@@ -127,7 +128,7 @@ export default function Timeline() {
     // pose mode, or the split view's pose side
     const split = useViewStore((s) => s.split);
     const layout = useLayoutStore();
-    const { inspectorW, timelineH } = layout;
+    const { inspectorW, timelineH, leftW } = layout;
     const posing = mode === "pose" || split;
     const cur = Math.round(frame);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -308,6 +309,26 @@ export default function Timeline() {
         });
     }
 
+    // parts with a look track (smear / flash / opacity keys) get a row too
+    for (const o of objects) {
+        if (!(o instanceof Rect) || !o.alive || !tracks[o.id]?.length) continue;
+        rows.push({
+            depth: 0,
+            bone: {
+                id: o.id,
+                name: `${o.name} (look)`,
+                icon: "✨",
+                get isActive() {
+                    return useObjectsStore.getState().selected === o;
+                },
+                get isSelected() {
+                    return useObjectsStore.getState().selected === o;
+                },
+                select: () => o.select(),
+            },
+        });
+    }
+
     const selectedSet = new Set(selected);
     const firstSel = selected.length ? parseSel(selected[0]) : null;
     const selInterp: Interp =
@@ -337,7 +358,7 @@ export default function Timeline() {
     return (
         <div
             className="absolute bottom-2 z-10"
-            style={{ left: "8.5rem", right: inspectorW + 8 }}
+            style={{ left: leftW, right: inspectorW + 8 }}
         >
             {!collapsed && (
                 <Resizer

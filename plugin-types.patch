@@ -1,0 +1,32 @@
+From 018a0084e2e33c008c49836343a1318631345101 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 20:02:53 +0100
+Subject: [PATCH] Phaser plugin: declare this.skeletor on Scene for TypeScript
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/export/phaser/skeletor-phaser.ts | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/export/phaser/skeletor-phaser.ts b/src/export/phaser/skeletor-phaser.ts
+index 361403f..ad53e25 100644
+--- a/src/export/phaser/skeletor-phaser.ts
++++ b/src/export/phaser/skeletor-phaser.ts
+@@ -461,3 +461,13 @@ export class SkeletorPlugin extends Plugins.ScenePlugin {
+         return s;
+     }
+ }
++
++// lets TypeScript know about `this.skeletor` in every scene (the key matches `mapping: "skeletor"` in the config)
++declare global {
++    // eslint-disable-next-line @typescript-eslint/no-namespace
++    namespace Phaser {
++        interface Scene {
++            skeletor: SkeletorPlugin;
++        }
++    }
++}
+-- 
+2.43.0
+

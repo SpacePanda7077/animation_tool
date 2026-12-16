@@ -1,0 +1,35 @@
+From 0cb582f93bf3bcd8f8eebacd56efb47180e69554 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 10:35:56 +0100
+Subject: [PATCH] IK: keyed poles win even when the pole is parented to the
+ target
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/game/game-components/ik.ts | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/game/game-components/ik.ts b/src/game/game-components/ik.ts
+index 53ee8b3..6c0992a 100644
+--- a/src/game/game-components/ik.ts
++++ b/src/game/game-components/ik.ts
+@@ -239,11 +239,12 @@ export class IKConstraint {
+     setPlayback(tx: number, ty: number, px?: number, py?: number) {
+         this.targetX = tx;
+         this.targetY = ty;
+-        if (this.poleParented) this.followTarget();
+-        else if (px !== undefined && py !== undefined) {
++        if (px !== undefined && py !== undefined) {
++            // a keyed pole always wins, even when it is parented to the target (the offset follows the key)
+             this.poleX = px;
+             this.poleY = py;
+-        }
++            this.captureOffset();
++        } else this.followTarget();
+         this.solve();
+         this.draw();
+     }
+-- 
+2.43.0
+

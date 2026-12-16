@@ -13,6 +13,8 @@ import type {
     ExportFxClip,
     ExportIK,
     ExportKey,
+    ExportBodyKey,
+    ExportLookKey,
 } from "./format";
 
 export type PoseDelta = { rotation: number; x: number; y: number };
@@ -148,6 +150,31 @@ export type SolvedVertex = {
     v: number;
 };
 
+export type SolvedLook = { sx: number; sy: number; alpha: number; flash: number; tint: string; image: string };
+
+/** a part's look at `frame` from its look keys: numbers blend as the key says, tint and image hold */
+export function sampleLook(keys: ExportLookKey[], frame: number): SolvedLook {
+    const n = keys.length;
+    let i = 0;
+    while (i + 1 < n && keys[i + 1].frame <= frame) i++;
+    const a = keys[i];
+    const b = keys[Math.min(n - 1, i + 1)];
+    let t = 0;
+    if (frame > a.frame && b !== a && a.interp !== "step") {
+        t = (frame - a.frame) / (b.frame - a.frame);
+        if (a.interp === "smooth") t = t * t * (3 - 2 * t);
+    }
+    const mix = (x: number, y: number) => x + (y - x) * t;
+    return {
+        sx: mix(a.sx, b.sx),
+        sy: mix(a.sy, b.sy),
+        alpha: mix(a.alpha, b.alpha),
+        flash: mix(a.flash, b.flash),
+        tint: (a.flash <= 0 && b.flash > 0 ? b.tint : a.tint) ?? "#ffffff",
+        image: a.image ?? "",
+    };
+}
+
 export type SolvedPart = {
     name: string;
     type: "rect" | "sprite" | "mesh";
@@ -160,13 +187,32 @@ export type SolvedPart = {
     height: number;
     color: string;
     visible: boolean;
+    /** smear / flash / opacity of this part at this frame (missing = plain) */
+    look?: SolvedLook;
     /** meshes only: skinned vertex positions in world space + UVs */
     vertices?: SolvedVertex[];
     /** meshes only: triangle indices (same as export) */
     indices?: number[];
 };
 
+/** the character's size / mirroring at `frame` (scale blends, flip holds) */
+export function sampleBody(keys: ExportBodyKey[], frame: number): { scale: number; flip: boolean } {
+    const n = keys.length;
+    let i = 0;
+    while (i + 1 < n && keys[i + 1].frame <= frame) i++;
+    const a = keys[i];
+    const b = keys[Math.min(n - 1, i + 1)];
+    let t = 0;
+    if (frame > a.frame && b !== a && a.interp !== "step") {
+        t = (frame - a.frame) / (b.frame - a.frame);
+        if (a.interp === "smooth") t = t * t * (3 - 2 * t);
+    }
+    return { scale: a.scale + (b.scale - a.scale) * t, flip: a.flip };
+}
+
 export type SolvedPose = {
+    /** set when the animation scales / mirrors the character: the pose below already includes it (see solvePoint) */
+    body?: { scale: number; flip: boolean };
     bones: Record<string, SolvedBone>;
     /** same order as data.parts (back to front) */
     parts: SolvedPart[];
@@ -204,6 +250,45 @@ export function solve2Bone(
  * Pass animationName = null for the setup pose.
  */
 export function solve(
+    data: ExportData,
+    animationName: string | null,
+    frame: number,
+    ik?: Record<string, IKInput>,
+): SolvedPose {
+    const pose = solveBase(data, animationName, frame, ik);
+    const keys = animationName ? data.animations[animationName]?.body : undefined;
+    if (!keys?.length) return pose;
+    const body = sampleBody(keys, frame);
+    if (body.scale === 1 && !body.flip) return pose;
+    // scale and mirror everything around the root bone's pivot
+    const root = data.bones.find((b) => !b.parent);
+    const pv = (root && pose.bones[root.name]) || { x: 0, y: 0 };
+    const s = body.scale;
+    const f = body.flip ? -1 : 1;
+    const tx = (x: number) => pv.x + (x - pv.x) * s * f;
+    const ty = (y: number) => pv.y + (y - pv.y) * s;
+    const dir = (r: number) => (body.flip ? Math.PI - r : r);
+    for (const b of Object.values(pose.bones)) {
+        b.x = tx(b.x);
+        b.y = ty(b.y);
+        b.tipX = tx(b.tipX);
+        b.tipY = ty(b.tipY);
+        b.rotation = dir(b.rotation);
+    }
+    for (const p of pose.parts) {
+        p.x = tx(p.x);
+        p.y = ty(p.y);
+        // a mirrored picture: turn the other way and draw with a negative width
+        p.rotation = body.flip ? -p.rotation : p.rotation;
+        p.width = p.width * s * f;
+        p.height = p.height * s;
+        if (p.vertices) for (const v of p.vertices) ((v.x = tx(v.x)), (v.y = ty(v.y)));
+    }
+    pose.body = body;
+    return pose;
+}
+
+function solveBase(
     data: ExportData,
     animationName: string | null,
     frame: number,
@@ -274,6 +359,9 @@ export function solve(
             height: p.height,
             color: p.color,
             visible: p.visible,
+            ...(anim?.look?.[p.name]?.length
+                ? { look: sampleLook(anim.look[p.name], frame) }
+                : {}),
         };
         const b = p.bone ? bones[p.bone] : null;
 
@@ -503,10 +591,13 @@ export function solvePoint(
     if (!p || !b) return null;
     const c = Math.cos(b.rotation);
     const s = Math.sin(b.rotation);
+    // a scaled / mirrored character (see sampleBody): the bone already carries it, the point's offset follows
+    const k = pose.body?.scale ?? 1;
+    const py = pose.body?.flip ? -p.y : p.y;
     return {
-        x: b.x + p.x * c - p.y * s,
-        y: b.y + p.x * s + p.y * c,
-        rotation: b.rotation + p.rotation,
+        x: b.x + (p.x * c - py * s) * k,
+        y: b.y + (p.x * s + py * c) * k,
+        rotation: pose.body?.flip ? b.rotation - p.rotation : b.rotation + p.rotation,
     };
 }
 

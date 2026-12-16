@@ -67,3 +67,51 @@ export async function recordVideo(
     stream.getTracks().forEach((t) => t.stop());
     return new Blob(chunks, { type: opts.format.mime.split(";")[0] });
 }
+
+/**
+ * Like recordVideo, but frames are drawn one at a time by `draw` (a long video never sits in memory).
+ * `draw(i)` returns the canvas to show for frame i; it may reuse one canvas.
+ */
+export async function recordVideoLazy(
+    count: number,
+    draw: (i: number) => HTMLCanvasElement | Promise<HTMLCanvasElement>,
+    opts: { fps: number; format: VideoFormat; repeat: number },
+    onProgress?: (done: number, total: number) => void,
+): Promise<Blob> {
+    const first = await draw(0);
+    const w = first.width + (first.width % 2);
+    const h = first.height + (first.height % 2);
+    const view = document.createElement("canvas");
+    view.width = w;
+    view.height = h;
+    const ctx = view.getContext("2d")!;
+    const stream = view.captureStream(0);
+    const track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
+    if (!track.requestFrame) throw new Error("This webview can't record a canvas.");
+    const rec = new MediaRecorder(stream, {
+        mimeType: opts.format.mime,
+        videoBitsPerSecond: Math.min(40_000_000, Math.max(2_000_000, Math.round(w * h * opts.fps * 0.2))),
+    });
+    const chunks: Blob[] = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const finished = new Promise<void>((res) => (rec.onstop = () => res()));
+    const total = count * Math.max(1, opts.repeat);
+    const gap = 1000 / opts.fps;
+    rec.start();
+    const t0 = performance.now();
+    for (let i = 0; i < total; i++) {
+        // effects are simulated in order, so a repeat draws the frames again from the start
+        const c = i === 0 ? first : await draw(i % count);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(c, 0, 0);
+        track.requestFrame();
+        onProgress?.(i + 1, total);
+        const wait = t0 + (i + 1) * gap - performance.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
+    rec.stop();
+    await finished;
+    stream.getTracks().forEach((t) => t.stop());
+    return new Blob(chunks, { type: opts.format.mime.split(";")[0] });
+}

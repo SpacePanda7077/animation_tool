@@ -1,0 +1,355 @@
+From d400c2d1554d2268867c9c355ab94cecf923c198 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 21:53:12 +0100
+Subject: [PATCH] Export: character size / flip keys from sequences (format,
+ SKEL v3, runtime solve)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/export/README.md                  |  8 ++++
+ src/export/binary.ts                  | 29 ++++++++++--
+ src/export/export-animation.ts        | 12 +++++
+ src/export/format.ts                  | 15 ++++++
+ src/export/runtime.ts                 | 66 +++++++++++++++++++++++++--
+ src/game/game-components/animation.ts | 11 +++++
+ src/game/game-components/nla.ts       | 17 ++++++-
+ 7 files changed, 150 insertions(+), 8 deletions(-)
+
+diff --git a/src/export/README.md b/src/export/README.md
+index e6b535a..d161b90 100644
+--- a/src/export/README.md
++++ b/src/export/README.md
+@@ -92,3 +92,11 @@ e.g. a hand-drawn smear, instead of the part's own). Numbers blend as `interp` s
+ key. `solve()` returns the blended values as `part.look`; the Phaser plugin applies them (flash is a full tint fill in
+ Phaser, so it switches on above a small amount instead of blending). In the editor: pose mode, select a part, "Look" panel
+ in the inspector; each change keys the current frame, and the part gets a ✨ row on the timeline.
++
++## Size and mirroring of the whole character (sequences)
++An animation made from an NLA sequence can carry `animation.body`: keys `{ frame, time, scale, flip, interp }`.
++`scale` blends as `interp` says, `flip` (mirrored left-right) holds until the next key. `solve()` already applies it:
++everything is scaled around the root bone's pivot and mirrored when `flip` is true (bones' `rotation` is the mirrored
++direction, parts get a negative `width` and the negated `rotation`, mesh vertices are moved). `solvePoint()` follows it too.
++`pose.body` tells you what was applied. In binary files this needs SKEL version 3 (written only when an animation has it,
++so files without it stay readable by older readers).
+diff --git a/src/export/binary.ts b/src/export/binary.ts
+index 950e97d..0bfcc90 100644
+--- a/src/export/binary.ts
++++ b/src/export/binary.ts
+@@ -22,7 +22,8 @@ import type {
+ } from "./format";
+ 
+ export const MAGIC = 0x4c454b53; // "SKEL" as bytes S K E L
+-export const BINARY_VERSION = 2;
++/** the newest format. Files only use version 3 when an animation has size / flip keys, so older readers keep working otherwise. */
++export const BINARY_VERSION = 3;
+ const NONE = 0xffff;
+ 
+ /** field order of an effect record: n = float32, s = string, b = byte (0 / 1) */
+@@ -91,7 +92,8 @@ const rgbOf = (c: string | undefined) => c ?? "#ffffff";
+ export function encodeBinary(data: ExportData): Uint8Array {
+     const w = new Writer();
+     // header, patched at the end
+-    w.u32(MAGIC); w.u16(BINARY_VERSION); w.u16(0); w.u32(0);
++    const version = Object.values(data.animations).some((a) => a.body?.length) ? 3 : 2;
++    w.u32(MAGIC); w.u16(version); w.u16(0); w.u32(0);
+ 
+     const boneIdx = new Map(data.bones.map((b, i) => [b.name, i]));
+     const bi = (n: string | null | undefined) => (n == null ? NONE : (boneIdx.get(n) ?? NONE));
+@@ -229,6 +231,16 @@ export function encodeBinary(data: ExportData): Uint8Array {
+                 if (k.image) w.s(k.image);
+             }
+         }
++        // size / mirroring of the whole character (version 3)
++        if (version >= 3) {
++            const bd = a.body ?? [];
++            w.uv(bd.length);
++            if (bd.length) {
++                w.u32s(bd.map((k) => k.frame));
++                w.f32s(bd.map((k) => k.scale));
++                for (const k of bd) w.u8(INTERPS.indexOf(k.interp) | (k.flip ? 4 : 0));
++            }
++        }
+     }
+ 
+     // embedded images (optional section; older readers stop before it)
+@@ -288,7 +300,7 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+     if (!isBinary(r.buf)) throw new Error("not a SKEL file");
+     r.pos = 4;
+     const version = r.u16();
+-    if (version !== 1 && version !== 2) throw new Error(`unsupported SKEL version ${version}`);
++    if (version < 1 || version > 3) throw new Error(`unsupported SKEL version ${version}`);
+     r.u16();
+     const tableAt = r.u32();
+     // string table
+@@ -465,6 +477,17 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+                 a.look![part] = keys;
+             }
+         }
++        if (version >= 3) {
++            const nb = r.uv();
++            if (nb) {
++                const fr = r.u32s(nb), sc = r.f32s(nb);
++                a.body = [];
++                for (let q = 0; q < nb; q++) {
++                    const m = r.u8();
++                    a.body.push({ frame: fr[q], time: fr[q] / fps, scale: sc[q], flip: !!(m & 4), interp: INTERPS[m & 3] });
++                }
++            }
++        }
+         animations[name] = a;
+     }
+ 
+diff --git a/src/export/export-animation.ts b/src/export/export-animation.ts
+index 87759a3..7613ced 100644
+--- a/src/export/export-animation.ts
++++ b/src/export/export-animation.ts
+@@ -275,6 +275,17 @@ function buildOneAnimation(
+             ...(events.length ? { events } : {}),
+             ...(clips.length ? { effects: clips } : {}),
+             ...(Object.keys(look).length ? { look } : {}),
++            ...(anim.body?.length
++                ? {
++                      body: anim.body.map((k) => ({
++                          frame: k.frame,
++                          time: k.frame / anim.fps,
++                          scale: k.scale,
++                          flip: k.flip,
++                          interp: "linear" as const,
++                      })),
++                  }
++                : {}),
+         },
+         keyCount,
+     };
+@@ -298,6 +309,7 @@ export function buildExport(options: ExportOptions): ExportResult {
+         tracks: store.tracks,
+         events: store.events,
+         fx: store.fx,
++        body: store.animations[store.currentName]?.body,
+     };
+     const allAnims: Record<string, AnimData> = {
+         ...store.animations,
+diff --git a/src/export/format.ts b/src/export/format.ts
+index a1e4e41..bc33d34 100644
+--- a/src/export/format.ts
++++ b/src/export/format.ts
+@@ -258,6 +258,19 @@ export type ExportLookKey = {
+     interp: ExportInterp;
+ };
+ 
++/**
++ * A key of the whole character's size / mirroring (made by sequences in the editor). The pose from `solve` already has it
++ * applied: everything is scaled around the root bone, and flipped left-right when `flip` is true.
++ * `scale` blends as `interp` says; `flip` holds until the next key.
++ */
++export type ExportBodyKey = {
++    frame: number;
++    time: number;
++    scale: number;
++    flip: boolean;
++    interp: ExportInterp;
++};
++
+ export type ExportAnimation = {
+     fps: number;
+     /** last frame (frames run 0..end) */
+@@ -275,6 +288,8 @@ export type ExportAnimation = {
+     effects?: ExportFxClip[];
+     /** look keys per part name, sorted by frame (missing when there are none) */
+     look?: Record<string, ExportLookKey[]>;
++    /** size / mirroring of the whole character, sorted by frame (missing when it never changes) */
++    body?: ExportBodyKey[];
+ };
+ 
+ export type ExportData = {
+diff --git a/src/export/runtime.ts b/src/export/runtime.ts
+index 666a500..cc11b26 100644
+--- a/src/export/runtime.ts
++++ b/src/export/runtime.ts
+@@ -13,6 +13,7 @@ import type {
+     ExportFxClip,
+     ExportIK,
+     ExportKey,
++    ExportBodyKey,
+     ExportLookKey,
+ } from "./format";
+ 
+@@ -194,7 +195,24 @@ export type SolvedPart = {
+     indices?: number[];
+ };
+ 
++/** the character's size / mirroring at `frame` (scale blends, flip holds) */
++export function sampleBody(keys: ExportBodyKey[], frame: number): { scale: number; flip: boolean } {
++    const n = keys.length;
++    let i = 0;
++    while (i + 1 < n && keys[i + 1].frame <= frame) i++;
++    const a = keys[i];
++    const b = keys[Math.min(n - 1, i + 1)];
++    let t = 0;
++    if (frame > a.frame && b !== a && a.interp !== "step") {
++        t = (frame - a.frame) / (b.frame - a.frame);
++        if (a.interp === "smooth") t = t * t * (3 - 2 * t);
++    }
++    return { scale: a.scale + (b.scale - a.scale) * t, flip: a.flip };
++}
++
+ export type SolvedPose = {
++    /** set when the animation scales / mirrors the character: the pose below already includes it (see solvePoint) */
++    body?: { scale: number; flip: boolean };
+     bones: Record<string, SolvedBone>;
+     /** same order as data.parts (back to front) */
+     parts: SolvedPart[];
+@@ -236,6 +254,45 @@ export function solve(
+     animationName: string | null,
+     frame: number,
+     ik?: Record<string, IKInput>,
++): SolvedPose {
++    const pose = solveBase(data, animationName, frame, ik);
++    const keys = animationName ? data.animations[animationName]?.body : undefined;
++    if (!keys?.length) return pose;
++    const body = sampleBody(keys, frame);
++    if (body.scale === 1 && !body.flip) return pose;
++    // scale and mirror everything around the root bone's pivot
++    const root = data.bones.find((b) => !b.parent);
++    const pv = (root && pose.bones[root.name]) || { x: 0, y: 0 };
++    const s = body.scale;
++    const f = body.flip ? -1 : 1;
++    const tx = (x: number) => pv.x + (x - pv.x) * s * f;
++    const ty = (y: number) => pv.y + (y - pv.y) * s;
++    const dir = (r: number) => (body.flip ? Math.PI - r : r);
++    for (const b of Object.values(pose.bones)) {
++        b.x = tx(b.x);
++        b.y = ty(b.y);
++        b.tipX = tx(b.tipX);
++        b.tipY = ty(b.tipY);
++        b.rotation = dir(b.rotation);
++    }
++    for (const p of pose.parts) {
++        p.x = tx(p.x);
++        p.y = ty(p.y);
++        // a mirrored picture: turn the other way and draw with a negative width
++        p.rotation = body.flip ? -p.rotation : p.rotation;
++        p.width = p.width * s * f;
++        p.height = p.height * s;
++        if (p.vertices) for (const v of p.vertices) ((v.x = tx(v.x)), (v.y = ty(v.y)));
++    }
++    pose.body = body;
++    return pose;
++}
++
++function solveBase(
++    data: ExportData,
++    animationName: string | null,
++    frame: number,
++    ik?: Record<string, IKInput>,
+ ): SolvedPose {
+     const anim = animationName ? data.animations[animationName] : undefined;
+     const bones: Record<string, SolvedBone> = {};
+@@ -534,10 +591,13 @@ export function solvePoint(
+     if (!p || !b) return null;
+     const c = Math.cos(b.rotation);
+     const s = Math.sin(b.rotation);
++    // a scaled / mirrored character (see sampleBody): the bone already carries it, the point's offset follows
++    const k = pose.body?.scale ?? 1;
++    const py = pose.body?.flip ? -p.y : p.y;
+     return {
+-        x: b.x + p.x * c - p.y * s,
+-        y: b.y + p.x * s + p.y * c,
+-        rotation: b.rotation + p.rotation,
++        x: b.x + (p.x * c - py * s) * k,
++        y: b.y + (p.x * s + py * c) * k,
++        rotation: pose.body?.flip ? b.rotation - p.rotation : b.rotation + p.rotation,
+     };
+ }
+ 
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index b6b0a64..ee8382d 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -98,6 +98,9 @@ export type FxClip = {
+     length: number;
+ };
+ 
++/** a moment of the whole character's size / mirroring (only made by sequences, baked into the animation) */
++export type BodyKey = { frame: number; scale: number; flip: boolean };
++
+ /** keys per bone id, always sorted by frame, at most one key per frame */
+ export type Tracks = Record<string, Key[]>;
+ 
+@@ -112,6 +115,8 @@ export type AnimData = {
+     events: AnimEvent[];
+     /** effect clips, sorted by frame */
+     fx: FxClip[];
++    /** size / mirroring of the whole character per frame (made by baking a sequence; not edited on the timeline) */
++    body?: BodyKey[];
+ };
+ 
+ const DEFAULT_ANIM: AnimData = {
+@@ -205,6 +210,7 @@ const copyAnimData = (d: AnimData): AnimData => ({
+     tracks: copyTracks(d.tracks),
+     events: (d.events ?? []).map((e) => ({ ...e })),
+     fx: (d.fx ?? []).map((c) => ({ ...c })),
++    ...(d.body?.length ? { body: d.body.map((k) => ({ ...k })) } : {}),
+ });
+ 
+ const matchCase = (from: string, to: string) =>
+@@ -419,6 +425,10 @@ class Animation {
+             tracks: copyTracks(st.tracks),
+             events: st.events.map((e) => ({ ...e })),
+             fx: st.fx.map((c) => ({ ...c })),
++            // not editable here, but it stays with the animation
++            ...(st.animations[st.currentName]?.body?.length
++                ? { body: st.animations[st.currentName].body!.map((k) => ({ ...k })) }
++                : {}),
+         };
+         useAnimationStore.setState({
+             animations: { ...st.animations, [st.currentName]: data },
+@@ -1422,6 +1432,7 @@ class Animation {
+             tracks: st.tracks,
+             events: st.events,
+             fx: st.fx,
++            body: st.animations[st.currentName]?.body,
+         });
+         return { currentName: st.currentName, animations };
+     }
+diff --git a/src/game/game-components/nla.ts b/src/game/game-components/nla.ts
+index 96d37c9..6bc5841 100644
+--- a/src/game/game-components/nla.ts
++++ b/src/game/game-components/nla.ts
+@@ -1,4 +1,4 @@
+-import { lerpAngle, lookAt, sample, type AnimData, type AnimEvent, type FxClip, type Interp, type Key } from "./animation";
++import { lerpAngle, lookAt, sample, type AnimData, type BodyKey, type AnimEvent, type FxClip, type Interp, type Key } from "./animation";
+ import { DEFAULT_LOOK, type Look } from "./look";
+ 
+ /**
+@@ -334,6 +334,19 @@ export function bakeSequence(
+             }
+         }
+     });
++    // size / mirroring of the whole character, a key on every frame it differs
++    const body: BodyKey[] = [];
++    if (seq.actor?.some((k) => k.scale !== 1 || k.flip)) {
++        for (let f = 0; f <= end; f++) {
++            const a = actorAt(seq.actor, f)!;
++            const cur = { frame: f, scale: a.scale, flip: a.flip };
++            const p = body[body.length - 1];
++            const q = body[body.length - 2];
++            // a key that continues the straight line of the two before it carries nothing new
++            if (p && q && p.flip === cur.flip && q.flip === cur.flip && Math.abs(p.scale - q.scale) < 1e-4 && Math.abs(cur.scale - p.scale) < 1e-4) body.pop();
++            body.push(cur);
++        }
++    }
+     events.sort((a, b) => a.frame - b.frame);
+     fx.sort((a, b) => a.frame - b.frame);
+     // editor-only lanes: stack overlapping clips greedily so the baked animation opens tidily
+@@ -346,5 +359,5 @@ export function bakeSequence(
+         c.lane = lane;
+     }
+     void looks;
+-    return { fps: seq.fps, end, loop: seq.loop, tracks, events, fx };
++    return { fps: seq.fps, end, loop: seq.loop, tracks, events, fx, ...(body.length ? { body } : {}) };
+ }
+-- 
+2.43.0
+

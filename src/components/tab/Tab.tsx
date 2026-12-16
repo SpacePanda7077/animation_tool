@@ -9,6 +9,8 @@ import {
 } from "../../game/game-components/project";
 import { useViewStore } from "../../store/view-store";
 import { useEffectsStore } from "../../store/effects-store";
+import { useNlaStore } from "../../store/nla-store";
+import { useLayoutStore } from "../../store/layout-store";
 import ExportDialog from "../timelines/ExportDialog";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 
@@ -24,6 +26,21 @@ export default function Tab() {
     const [ghost, setGhost] = useState(false);
     const split = useViewStore((s) => s.split);
     const [exporting, setExporting] = useState(false);
+    const leftPanel = useRef<HTMLDivElement>(null);
+
+    // the panels beside this one start where it ends (its width depends on its buttons)
+    useEffect(() => {
+        const el = leftPanel.current;
+        if (!el) return;
+        const measure = () => {
+            const w = Math.ceil(el.getBoundingClientRect().right) + 8;
+            if (w !== useLayoutStore.getState().leftW) useLayoutStore.getState().set({ leftW: w });
+        };
+        measure();
+        const ro = new ResizeObserver(measure);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
     useEffect(() => {
         EventBus.on("ghost-changed", setGhost);
         return () => {
@@ -90,7 +107,10 @@ export default function Tab() {
 
     return (
         <>
-            <div className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center ">
+            <div
+                ref={leftPanel}
+                className="absolute top-0 left-0 h-full ml-2 flex justify-center items-center "
+            >
                 <div className="bg-[#2e2c2c] w-full p-3 h-[99%] rounded-lg flex flex-col border-2 border-[#878080] gap-3 overflow-y-auto">
                     <div className="flex flex-col gap-1">
                         {modeButton("setup", "Setup")}
@@ -245,6 +265,13 @@ export default function Tab() {
                         className={addClass(true)}
                     >
                         effects
+                    </button>
+                    <button
+                        title="Combine animations into sequences (like Blender's NLA): strips on tracks, blending, speed, loops"
+                        onClick={() => useNlaStore.getState().setOpen(true)}
+                        className={addClass(true)}
+                    >
+                        sequence
                     </button>
                     {(!setup || split) && (
                         <button

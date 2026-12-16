@@ -5,6 +5,8 @@ import Tab from "./components/tab/Tab";
 import Inspector from "./components/tab/Inspector";
 import Timeline from "./components/timelines/Timeline";
 import PreviewPanel from "./components/preview/PreviewPanel";
+import NlaEditor from "./components/nla/NlaEditor";
+import NlaViewport from "./components/nla/NlaViewport";
 import EffectDesigner from "./components/effects/EffectDesigner";
 
 function App() {
@@ -18,6 +20,8 @@ function App() {
                 <PreviewPanel />
                 <Inspector />
                 <Timeline />
+                <NlaEditor />
+                <NlaViewport />
                 <EffectDesigner />
             </div>
         </div>

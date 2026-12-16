@@ -15,13 +15,15 @@ import type {
     ExportIK,
     ExportInterp,
     ExportKey,
+    ExportLookKey,
     ExportMeshVertex,
     ExportPart,
     ExportPoint,
 } from "./format";
 
 export const MAGIC = 0x4c454b53; // "SKEL" as bytes S K E L
-export const BINARY_VERSION = 1;
+/** the newest format. Files only use version 3 when an animation has size / flip keys, so older readers keep working otherwise. */
+export const BINARY_VERSION = 3;
 const NONE = 0xffff;
 
 /** field order of an effect record: n = float32, s = string, b = byte (0 / 1) */
@@ -90,7 +92,8 @@ const rgbOf = (c: string | undefined) => c ?? "#ffffff";
 export function encodeBinary(data: ExportData): Uint8Array {
     const w = new Writer();
     // header, patched at the end
-    w.u32(MAGIC); w.u16(BINARY_VERSION); w.u16(0); w.u32(0);
+    const version = Object.values(data.animations).some((a) => a.body?.length) ? 3 : 2;
+    w.u32(MAGIC); w.u16(version); w.u16(0); w.u32(0);
 
     const boneIdx = new Map(data.bones.map((b, i) => [b.name, i]));
     const bi = (n: string | null | undefined) => (n == null ? NONE : (boneIdx.get(n) ?? NONE));
@@ -214,6 +217,40 @@ export function encodeBinary(data: ExportData): Uint8Array {
                 }
             }
         }
+        // look keys (version 2): smear / flash / opacity / picture swap per part
+        const look = Object.entries(a.look ?? {}).filter(([, k]) => k.length);
+        w.uv(look.length);
+        for (const [part, keys] of look) {
+            w.s(part); w.uv(keys.length);
+            w.u32s(keys.map((k) => k.frame));
+            w.f32s(keys.map((k) => k.sx)); w.f32s(keys.map((k) => k.sy));
+            w.f32s(keys.map((k) => k.alpha)); w.f32s(keys.map((k) => k.flash));
+            for (const k of keys) {
+                w.u8(INTERPS.indexOf(k.interp) | (k.tint ? 4 : 0) | (k.image ? 8 : 0));
+                if (k.tint) w.s(k.tint);
+                if (k.image) w.s(k.image);
+            }
+        }
+        // size / mirroring of the whole character (version 3)
+        if (version >= 3) {
+            const bd = a.body ?? [];
+            w.uv(bd.length);
+            if (bd.length) {
+                w.u32s(bd.map((k) => k.frame));
+                w.f32s(bd.map((k) => k.scale));
+                for (const k of bd) w.u8(INTERPS.indexOf(k.interp) | (k.flip ? 4 : 0));
+            }
+        }
+    }
+
+    // embedded images (optional section; older readers stop before it)
+    const images = Object.entries(data.images ?? {});
+    w.uv(images.length);
+    for (const [name, url] of images) {
+        const bin = atob(url.slice(url.indexOf(",") + 1));
+        w.s(name);
+        w.uv(bin.length);
+        for (let i = 0; i < bin.length; i++) w.u8(bin.charCodeAt(i));
     }
 
     // string table at the end
@@ -263,7 +300,7 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
     if (!isBinary(r.buf)) throw new Error("not a SKEL file");
     r.pos = 4;
     const version = r.u16();
-    if (version !== BINARY_VERSION) throw new Error(`unsupported SKEL version ${version}`);
+    if (version < 1 || version > 3) throw new Error(`unsupported SKEL version ${version}`);
     r.u16();
     const tableAt = r.u32();
     // string table
@@ -420,10 +457,57 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
                 a.effects.push(c);
             }
         }
+        if (version >= 2) {
+            const nl = r.uv();
+            if (nl) a.look = {};
+            for (let k = 0; k < nl; k++) {
+                const part = r.s(), n = r.uv();
+                const fr = r.u32s(n), sx = r.f32s(n), sy = r.f32s(n), al = r.f32s(n), fl = r.f32s(n);
+                const keys: ExportLookKey[] = [];
+                for (let q = 0; q < n; q++) {
+                    const m = r.u8();
+                    const key: ExportLookKey = {
+                        frame: fr[q], time: fr[q] / fps, sx: sx[q], sy: sy[q], alpha: al[q], flash: fl[q],
+                        interp: INTERPS[m & 3],
+                    };
+                    if (m & 4) key.tint = r.s();
+                    if (m & 8) key.image = r.s();
+                    keys.push(key);
+                }
+                a.look![part] = keys;
+            }
+        }
+        if (version >= 3) {
+            const nb = r.uv();
+            if (nb) {
+                const fr = r.u32s(nb), sc = r.f32s(nb);
+                a.body = [];
+                for (let q = 0; q < nb; q++) {
+                    const m = r.u8();
+                    a.body.push({ frame: fr[q], time: fr[q] / fps, scale: sc[q], flip: !!(m & 4), interp: INTERPS[m & 3] });
+                }
+            }
+        }
         animations[name] = a;
     }
 
+    // images are optional: files written before them end here
+    let images: Record<string, string> | undefined;
+    if (r.pos < tableAt) {
+        const count = r.uv();
+        if (count) images = {};
+        for (let i = 0; i < count; i++) {
+            const name = r.s(), len = r.uv();
+            let bin = "";
+            for (let k = 0; k < len; k += 0x8000)
+                bin += String.fromCharCode(...r.buf.subarray(r.pos + k, r.pos + Math.min(len, k + 0x8000)));
+            r.pos += len;
+            images![name] = "data:image/png;base64," + btoa(bin);
+        }
+    }
+
     return {
+        ...(images ? { images } : {}),
         format: "animation_tool", version: 1,
         units: { angle: "radians", position: "pixels", time: "frames" },
         bones, parts, animations,

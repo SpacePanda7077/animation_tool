@@ -1,0 +1,686 @@
+import { create } from "zustand";
+import {
+    animation,
+    animHooks,
+    useAnimationStore,
+    type AnimData,
+} from "../game/game-components/animation";
+import {
+    bakeSequence,
+    evaluate,
+    localFrame,
+    sequenceEnd,
+    stripEnd,
+    stripLength,
+    type Sequence,
+    type Strip,
+    type NlaTrack,
+} from "../game/game-components/nla";
+import { useObjectsStore } from "./object-store";
+import { Bone } from "../game/game-components/objects/objetcs/Bone";
+import {
+    actorAt,
+    type ActorKey,
+    type BgLayer,
+    type Camera,
+    type CamKey,
+    DEFAULT_FOLLOW,
+    type CamFollow,
+} from "../game/game-components/nla";
+
+/** ids of the root bones (the character's own move is added to them) */
+export function rootIds(): string[] {
+    return useObjectsStore
+        .getState()
+        .objects.filter((o): o is Bone => o instanceof Bone && o.alive && !o.parent)
+        .map((b) => b.id);
+}
+
+const bakedCache = new WeakMap<Sequence, { sig: unknown[]; data: AnimData }>();
+/** the sequence as an ordinary animation, kept until the sequence or any animation changes */
+export function bakedOf(q: Sequence): AnimData {
+    const st = useAnimationStore.getState();
+    const roots = rootIds();
+    const sig = [st.animations, st.tracks, st.events, st.fx, st.currentName, st.end, st.fps, roots.join()];
+    const hit = bakedCache.get(q);
+    if (hit && hit.sig.every((v, i) => v === sig[i])) return hit.data;
+    const data = bakeSequence(q, liveAnimations(), animation.kindOf, roots);
+    bakedCache.set(q, { sig, data });
+    return data;
+}
+
+/** every animation, the open one from its working fields (cheap: nothing is copied) */
+export function liveAnimations(): Record<string, AnimData> {
+    const st = useAnimationStore.getState();
+    return {
+        ...st.animations,
+        [st.currentName]: {
+            fps: st.fps,
+            end: st.end,
+            loop: st.loop,
+            tracks: st.tracks,
+            events: st.events,
+            fx: st.fx,
+        },
+    };
+}
+
+type NlaStore = {
+    sequences: Sequence[];
+    selectedId: string | null;
+    selectedStrip: string | null;
+    selectedTrack: string | null;
+    /** the selected key of the character / camera rows */
+    selectedKey: { lane: "actor" | "camera"; id: string } | null;
+    /** the camera view's tool and axis lock */
+    tool: "character" | "camera";
+    axis: "free" | "x" | "y";
+    setTool: (t: "character" | "camera") => void;
+    setAxis: (a: "free" | "x" | "y") => void;
+    setFollow: (patch: Partial<CamFollow>) => void;
+    open: boolean;
+    frame: number;
+    playing: boolean;
+    setOpen: (v: boolean) => void;
+    select: (id: string | null) => void;
+    selectStrip: (id: string | null) => void;
+    selectTrack: (id: string | null) => void;
+    add: () => void;
+    remove: (id: string) => void;
+    duplicate: (id: string) => void;
+    update: (id: string, patch: Partial<Omit<Sequence, "id" | "tracks">>) => void;
+    addTrack: () => void;
+    removeTrack: (trackId: string) => void;
+    updateTrack: (trackId: string, patch: Partial<Omit<NlaTrack, "id" | "strips">>) => void;
+    moveTrack: (trackId: string, dir: -1 | 1) => void;
+    addStrip: (anim: string) => void;
+    updateStrip: (id: string, patch: Partial<Omit<Strip, "id">>) => void;
+    /** move / resize a strip; refuses (returns false) when it would overlap a strip on that track */
+    placeStrip: (id: string, trackId: string, patch: Partial<Strip>) => boolean;
+    removeStrip: (id: string) => void;
+    duplicateStrip: (id: string) => void;
+    selectKey: (k: NlaStore["selectedKey"]) => void;
+    /** set values of the character's key on `frame` (made from the current motion when there is none) */
+    setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
+    setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
+    updateKey: (lane: "actor" | "camera", id: string, patch: Partial<Omit<ActorKey & CamKey, "id">>) => void;
+    removeKey: (lane: "actor" | "camera", id: string) => void;
+    addLayer: (name: string, src: string) => void;
+    updateLayer: (id: string, patch: Partial<Omit<BgLayer, "id">>) => void;
+    removeLayer: (id: string) => void;
+    moveLayer: (id: string, dir: -1 | 1) => void;
+    splitStrip: () => void;
+    setFrame: (f: number) => void;
+    undo: () => void;
+    redo: () => void;
+    undoN: number;
+    redoN: number;
+    play: () => void;
+    stop: () => void;
+    bake: () => string | null;
+    load: (list: Partial<Sequence>[] | undefined) => void;
+};
+
+let counter = 1;
+const newId = (p: string) => `${p}-${Date.now().toString(36)}-${counter++}`;
+
+const newTrack = (name: string): NlaTrack => ({ id: newId("nt"), name, mute: false, strips: [] });
+
+export const newSequence = (name: string): Sequence => ({
+    id: newId("seq"),
+    name,
+    fps: 24,
+    loop: true,
+    tracks: [newTrack("Track 2"), newTrack("Track 1")],
+    actor: [],
+    camera: [],
+    follow: { ...DEFAULT_FOLLOW },
+    bg: { color: "#2b3a4a", layers: [] },
+    width: 1280,
+    height: 720,
+});
+
+const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+
+/** make strips of loaded / older data complete and sane */
+export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+    const tracks = (raw.tracks ?? []).map((t, ti) => ({
+        id: t.id ?? newId("nt"),
+        name: t.name ?? `Track ${ti + 1}`,
+        mute: !!t.mute,
+        strips: (t.strips ?? []).map((s) => ({
+            id: s.id ?? newId("st"),
+            anim: String(s.anim ?? ""),
+            start: num(s.start, 0),
+            inF: num(s.inF, 0),
+            outF: Math.max(num(s.inF, 0) + 1, num(s.outF, 1)),
+            speed: Math.max(0.05, num(s.speed, 1)),
+            repeat: Math.max(0.05, num(s.repeat, 1)),
+            reverse: !!s.reverse,
+            blend: s.blend === "add" ? ("add" as const) : ("replace" as const),
+            influence: Math.min(1, Math.max(0, num(s.influence, 1))),
+            fadeIn: Math.max(0, num(s.fadeIn, 0)),
+            fadeOut: Math.max(0, num(s.fadeOut, 0)),
+            mute: !!s.mute,
+        })),
+    }));
+    return {
+        id: raw.id ?? newId("seq"),
+        name: raw.name || `sequence ${i + 1}`,
+        fps: Math.min(240, Math.max(1, Math.round(num(raw.fps, 24)))),
+        loop: raw.loop !== false,
+        tracks: tracks.length ? tracks : [newTrack("Track 1")],
+        actor: (raw.actor ?? []).map((k) => ({
+            id: k.id ?? newId("ak"),
+            frame: num(k.frame, 0),
+            x: num(k.x, 0),
+            y: num(k.y, 0),
+            rot: num(k.rot, 0),
+            scale: Math.max(0.05, num(k.scale, 1)),
+            flip: !!k.flip,
+            interp: k.interp ?? "linear",
+        })),
+        camera: (raw.camera ?? []).map((k) => ({
+            id: k.id ?? newId("ck"),
+            frame: num(k.frame, 0),
+            x: num(k.x, 0),
+            y: num(k.y, 0),
+            zoom: Math.max(0.05, num(k.zoom, 1)),
+            rot: num(k.rot, 0),
+            interp: k.interp ?? "linear",
+        })),
+        follow: {
+            on: !!raw.follow?.on,
+            target: raw.follow?.target ?? "",
+            smooth: Math.max(0, num(raw.follow?.smooth, 0)),
+            offX: num(raw.follow?.offX, 0),
+            offY: num(raw.follow?.offY, 0),
+            followX: raw.follow?.followX !== false,
+            followY: raw.follow?.followY !== false,
+        },
+        bg: {
+            color: raw.bg?.color ?? "#2b3a4a",
+            layers: (raw.bg?.layers ?? []).map((l) => ({
+                id: l.id ?? newId("bg"),
+                name: l.name ?? "layer",
+                src: l.src ?? "",
+                x: num(l.x, 0),
+                y: num(l.y, 0),
+                scale: num(l.scale, 1),
+                parallax: num(l.parallax, 1),
+                tileX: !!l.tileX,
+                hidden: !!l.hidden,
+            })),
+        },
+        width: Math.min(4096, Math.max(16, Math.round(num(raw.width, 1280)))),
+        height: Math.min(4096, Math.max(16, Math.round(num(raw.height, 720)))),
+    };
+}
+
+const freeName = (list: Sequence[], base: string, skip?: string) => {
+    const used = new Set(list.filter((s) => s.id !== skip).map((s) => s.name));
+    let n = base;
+    for (let i = 2; used.has(n); i++) n = `${base} ${i}`;
+    return n;
+};
+
+/** first start >= `from` where a strip of `len` frames fits on the track (ignoring strip `skip`) */
+function freeStart(track: NlaTrack, from: number, len: number, skip?: string) {
+    let start = Math.max(0, from);
+    const strips = track.strips.filter((s) => s.id !== skip).sort((a, b) => a.start - b.start);
+    for (const s of strips) {
+        if (s.start < start + len - 1e-6 && stripEnd(s) > start + 1e-6) start = stripEnd(s);
+    }
+    return start;
+}
+
+const current = (s: { sequences: Sequence[]; selectedId: string | null }) =>
+    s.sequences.find((q) => q.id === s.selectedId) ?? null;
+
+let raf = 0;
+let last = 0;
+
+// ---------- undo / redo of sequence edits ----------
+// Edits are immutable, so a snapshot is just the old array. A burst of changes (a drag, typing a number) is one step.
+const undoStack: Sequence[][] = [];
+const redoStack: Sequence[][] = [];
+let restoring = false;
+let lastChange = 0;
+
+function restore(from: Sequence[][], to: Sequence[][]) {
+    const prev = from.pop();
+    if (!prev) return;
+    const s = useNlaStore.getState();
+    s.stop();
+    to.push(s.sequences);
+    restoring = true;
+    const stillThere = prev.some((q) => q.id === s.selectedId);
+    useNlaStore.setState({
+        sequences: prev,
+        selectedId: stillThere ? s.selectedId : (prev[0]?.id ?? null),
+        selectedStrip: null,
+        selectedKey: null,
+        undoN: undoStack.length,
+        redoN: redoStack.length,
+    });
+    restoring = false;
+    lastChange = 0;
+    const q = prev.find((x) => x.id === useNlaStore.getState().selectedId);
+    if (q) animation.applyResolved(evaluate(q, liveAnimations(), useNlaStore.getState().frame, animation.kindOf, rootIds()));
+}
+
+export const useNlaStore = create<NlaStore>()((set, get) => {
+    /** change the selected sequence */
+    const edit = (fn: (q: Sequence) => Sequence) =>
+        set((s) => ({
+            sequences: s.sequences.map((q) => (q.id === s.selectedId ? fn(q) : q)),
+        }));
+    const show = () => {
+        const q = current(get());
+        if (!q || !useObjectsStore.getState()) return;
+        animation.applyResolved(evaluate(q, liveAnimations(), get().frame, animation.kindOf, rootIds()));
+    };
+
+    return {
+        sequences: [],
+        selectedId: null,
+        selectedStrip: null,
+        selectedTrack: null,
+        selectedKey: null,
+        tool: "character",
+        axis: "free",
+        setTool: (tool) => set({ tool }),
+        setAxis: (axis) => set({ axis }),
+        setFollow: (patch) => edit((q) => ({ ...q, follow: { ...q.follow, ...patch } })),
+        undoN: 0,
+        redoN: 0,
+        undo: () => restore(undoStack, redoStack),
+        redo: () => restore(redoStack, undoStack),
+        open: false,
+        frame: 0,
+        playing: false,
+        setOpen: (open) => {
+            if (!open) {
+                get().stop();
+                set({ open });
+                animation.apply(); // back to the open animation's pose
+                return;
+            }
+            if (!get().sequences.length) get().add();
+            set({ open });
+            show();
+        },
+        select: (selectedId) => {
+            get().stop();
+            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, frame: 0 });
+            show();
+        },
+        selectStrip: (selectedStrip) => set({ selectedStrip }),
+        selectTrack: (selectedTrack) => set({ selectedTrack }),
+        add: () => {
+            const q = newSequence(freeName(get().sequences, "sequence"));
+            set((s) => ({ sequences: [...s.sequences, q] }));
+            get().select(q.id);
+        },
+        remove: (id) => {
+            get().stop();
+            const sequences = get().sequences.filter((q) => q.id !== id);
+            set({ sequences, selectedId: sequences[sequences.length - 1]?.id ?? null, selectedStrip: null });
+            show();
+        },
+        duplicate: (id) => {
+            const src = get().sequences.find((q) => q.id === id);
+            if (!src) return;
+            const copy = normalizeSequence(JSON.parse(JSON.stringify(src)), 0);
+            copy.id = newId("seq");
+            copy.name = freeName(get().sequences, `${src.name} copy`);
+            copy.tracks.forEach((t) => {
+                t.id = newId("nt");
+                t.strips.forEach((s) => (s.id = newId("st")));
+            });
+            set((s) => ({ sequences: [...s.sequences, copy] }));
+            get().select(copy.id);
+        },
+        update: (id, patch) =>
+            set((s) => ({
+                sequences: s.sequences.map((q) => {
+                    if (q.id !== id) return q;
+                    const next = { ...q, ...patch };
+                    if (patch.name !== undefined) {
+                        const n = patch.name.trim();
+                        next.name = n ? freeName(s.sequences, n, id) : q.name;
+                    }
+                    if (patch.fps !== undefined) next.fps = Math.min(240, Math.max(1, Math.round(patch.fps)));
+                    return next;
+                }),
+            })),
+        addTrack: () =>
+            edit((q) => ({ ...q, tracks: [newTrack(`Track ${q.tracks.length + 1}`), ...q.tracks] })),
+        removeTrack: (trackId) => {
+            edit((q) => (q.tracks.length <= 1 ? q : { ...q, tracks: q.tracks.filter((t) => t.id !== trackId) }));
+            show();
+        },
+        updateTrack: (trackId, patch) => {
+            edit((q) => ({ ...q, tracks: q.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)) }));
+            show();
+        },
+        moveTrack: (trackId, dir) => {
+            edit((q) => {
+                const i = q.tracks.findIndex((t) => t.id === trackId);
+                const j = i + dir;
+                if (i < 0 || j < 0 || j >= q.tracks.length) return q;
+                const tracks = [...q.tracks];
+                [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+                return { ...q, tracks };
+            });
+            show();
+        },
+        addStrip: (anim) => {
+            const st = get();
+            const q = current(st);
+            const data = liveAnimations()[anim];
+            if (!q || !data) return;
+            const track = q.tracks.find((t) => t.id === st.selectedTrack) ?? q.tracks[q.tracks.length - 1];
+            const strip: Strip = {
+                id: newId("st"),
+                anim,
+                start: 0,
+                inF: 0,
+                outF: Math.max(1, data.end),
+                speed: 1,
+                repeat: 1,
+                reverse: false,
+                blend: "replace",
+                influence: 1,
+                fadeIn: 0,
+                fadeOut: 0,
+                mute: false,
+            };
+            strip.start = freeStart(track, Math.round(st.frame), stripLength(strip));
+            edit((s) => ({
+                ...s,
+                tracks: s.tracks.map((t) => (t.id === track.id ? { ...t, strips: [...t.strips, strip] } : t)),
+            }));
+            set({ selectedStrip: strip.id, selectedTrack: track.id });
+            show();
+        },
+        updateStrip: (id, patch) => {
+            const q = current(get());
+            if (!q) return;
+            const track = q.tracks.find((t) => t.strips.some((s) => s.id === id));
+            if (!track) return;
+            get().placeStrip(id, track.id, patch);
+        },
+        placeStrip: (id, trackId, patch) => {
+            const q = current(get());
+            if (!q) return false;
+            const from = q.tracks.find((t) => t.strips.some((s) => s.id === id));
+            const to = q.tracks.find((t) => t.id === trackId);
+            const old = from?.strips.find((s) => s.id === id);
+            if (!from || !to || !old) return false;
+            const next: Strip = { ...old, ...patch };
+            next.start = Math.max(0, next.start);
+            next.outF = Math.max(next.inF + 1, next.outF);
+            next.speed = Math.max(0.05, next.speed);
+            next.repeat = Math.max(0.05, next.repeat);
+            next.influence = Math.min(1, Math.max(0, next.influence));
+            const len = stripLength(next);
+            const clash = to.strips.some(
+                (s) => s.id !== id && s.start < next.start + len - 1e-6 && stripEnd(s) > next.start + 1e-6,
+            );
+            if (clash) return false;
+            edit((s) => ({
+                ...s,
+                tracks: s.tracks.map((t) => {
+                    const rest = t.strips.filter((x) => x.id !== id);
+                    return t.id === trackId ? { ...t, strips: [...rest, next] } : { ...t, strips: rest };
+                }),
+            }));
+            show();
+            return true;
+        },
+        removeStrip: (id) => {
+            edit((q) => ({ ...q, tracks: q.tracks.map((t) => ({ ...t, strips: t.strips.filter((s) => s.id !== id) })) }));
+            set((s) => (s.selectedStrip === id ? { selectedStrip: null } : s));
+            show();
+        },
+        duplicateStrip: (id) => {
+            const q = current(get());
+            const track = q?.tracks.find((t) => t.strips.some((s) => s.id === id));
+            const src = track?.strips.find((s) => s.id === id);
+            if (!q || !track || !src) return;
+            const copy: Strip = { ...src, id: newId("st") };
+            // right after the original, or the first free place after it on the track
+            copy.start = freeStart(track, stripEnd(src), stripLength(src));
+            edit((s) => ({
+                ...s,
+                tracks: s.tracks.map((t) => (t.id === track.id ? { ...t, strips: [...t.strips, copy] } : t)),
+            }));
+            set({ selectedStrip: copy.id });
+            show();
+        },
+        selectKey: (selectedKey) => set({ selectedKey }),
+        setActor: (frame, patch) => {
+            const q = current(get());
+            if (!q) return;
+            const f = Math.round(frame);
+            const at = q.actor.find((k) => k.frame === f);
+            const base = actorAt(q.actor, f) ?? { x: 0, y: 0, rot: 0, scale: 1, flip: false, interp: "linear" as const };
+            const next: ActorKey = {
+                id: at?.id ?? newId("ak"),
+                frame: f,
+                x: base.x,
+                y: base.y,
+                rot: base.rot,
+                scale: base.scale ?? 1,
+                flip: base.flip ?? false,
+                interp: at?.interp ?? "linear",
+                ...patch,
+            };
+            edit((s) => ({
+                ...s,
+                actor: [...s.actor.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
+            }));
+            set({ selectedKey: { lane: "actor", id: next.id } });
+            show();
+        },
+        setCamera: (frame, patch, baseCam) => {
+            const q = current(get());
+            if (!q) return;
+            const f = Math.round(frame);
+            const at = q.camera.find((k) => k.frame === f);
+            const next: CamKey = {
+                id: at?.id ?? newId("ck"),
+                frame: f,
+                x: baseCam.x,
+                y: baseCam.y,
+                zoom: baseCam.zoom,
+                rot: baseCam.rot,
+                interp: at?.interp ?? "smooth",
+                ...patch,
+            };
+            edit((s) => ({
+                ...s,
+                camera: [...s.camera.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
+            }));
+            set({ selectedKey: { lane: "camera", id: next.id } });
+        },
+        updateKey: (lane, id, patch) => {
+            edit((q) => {
+                const key = lane === "actor" ? "actor" : "camera";
+                const list = q[key] as (ActorKey & CamKey)[];
+                const old = list.find((k) => k.id === id);
+                if (!old) return q;
+                const next = { ...old, ...patch };
+                if (patch.frame !== undefined) next.frame = Math.max(0, Math.round(patch.frame));
+                if (next.zoom !== undefined && "zoom" in old) next.zoom = Math.max(0.05, next.zoom);
+                if (next.scale !== undefined && "scale" in old) next.scale = Math.max(0.05, next.scale);
+                const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
+                    (a, b) => a.frame - b.frame,
+                );
+                return { ...q, [key]: merged };
+            });
+            show();
+        },
+        removeKey: (lane, id) => {
+            edit((q) => (lane === "actor" ? { ...q, actor: q.actor.filter((k) => k.id !== id) } : { ...q, camera: q.camera.filter((k) => k.id !== id) }));
+            set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
+            show();
+        },
+        addLayer: (name, src) =>
+            edit((q) => ({
+                ...q,
+                bg: {
+                    ...q.bg,
+                    layers: [
+                        ...q.bg.layers,
+                        { id: newId("bg"), name, src, x: 0, y: 0, scale: 1, parallax: 1, tileX: false, hidden: false },
+                    ],
+                },
+            })),
+        updateLayer: (id, patch) =>
+            edit((q) => ({ ...q, bg: { ...q.bg, layers: q.bg.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)) } })),
+        removeLayer: (id) => edit((q) => ({ ...q, bg: { ...q.bg, layers: q.bg.layers.filter((l) => l.id !== id) } })),
+        moveLayer: (id, dir) =>
+            edit((q) => {
+                const a = [...q.bg.layers];
+                const i = a.findIndex((l) => l.id === id);
+                const j = i + dir;
+                if (i < 0 || j < 0 || j >= a.length) return q;
+                [a[i], a[j]] = [a[j], a[i]];
+                return { ...q, bg: { ...q.bg, layers: a } };
+            }),
+        /** cut the selected strip in two at the playhead */
+        splitStrip: () => {
+            const st = get();
+            const q = current(st);
+            if (!q) return;
+            for (const t of q.tracks) {
+                const s = t.strips.find((x) => x.id === st.selectedStrip);
+                if (!s) continue;
+                const lf = localFrame(s, st.frame);
+                if (lf === null || st.frame <= s.start + 0.5 || st.frame >= stripEnd(s) - 0.5) return;
+                // only whole repeats and plain playback split cleanly: the second half plays the rest
+                const span = s.outF - s.inF;
+                const u = (st.frame - s.start) * s.speed; // animation time since the strip started
+                const cut = s.reverse ? s.outF - (u % span) : s.inF + (u % span);
+                const cyclesDone = Math.floor(u / span + 1e-9);
+                const rest = Math.max(0.05, s.repeat - cyclesDone);
+                const a: Strip = { ...s, repeat: Math.max(0.05, cyclesDone + (u % span) / span), fadeOut: 0 };
+                const b: Strip = {
+                    ...s,
+                    id: newId("st"),
+                    start: st.frame,
+                    fadeIn: 0,
+                    inF: s.reverse ? s.inF : cut,
+                    outF: s.reverse ? cut : s.outF,
+                    repeat: 1,
+                };
+                void rest;
+                // the simple, exact case (no repeats): first half keeps its start, second half gets the rest
+                if (s.repeat <= 1 + 1e-9) {
+                    a.repeat = 1;
+                    if (s.reverse) {
+                        a.inF = cut;
+                        a.outF = s.outF;
+                        b.inF = s.inF;
+                        b.outF = cut;
+                    } else {
+                        a.inF = s.inF;
+                        a.outF = cut;
+                    }
+                    edit((q2) => ({
+                        ...q2,
+                        tracks: q2.tracks.map((tr) =>
+                            tr.id === t.id ? { ...tr, strips: [...tr.strips.filter((x) => x.id !== s.id), a, b] } : tr,
+                        ),
+                    }));
+                    set({ selectedStrip: b.id });
+                    show();
+                }
+                return;
+            }
+        },
+        setFrame: (f) => {
+            const q = current(get());
+            const end = q ? sequenceEnd(q) : 0;
+            set({ frame: Math.min(end, Math.max(0, f)) });
+            show();
+        },
+        play: () => {
+            const q = current(get());
+            if (!q || get().playing) return;
+            const end = sequenceEnd(q);
+            if (get().frame >= end) set({ frame: 0 });
+            set({ playing: true });
+            last = performance.now();
+            const tick = (now: number) => {
+                const s = get();
+                const cur = current(s);
+                if (!s.playing || !cur) return;
+                const e = sequenceEnd(cur);
+                let f = s.frame + ((now - last) / 1000) * cur.fps;
+                last = now;
+                let done = false;
+                if (f >= e) {
+                    if (cur.loop) f = f % e;
+                    else {
+                        f = e;
+                        done = true;
+                    }
+                }
+                set({ frame: f });
+                show();
+                if (done) get().stop();
+                else raf = requestAnimationFrame(tick);
+            };
+            raf = requestAnimationFrame(tick);
+        },
+        stop: () => {
+            if (!get().playing) return;
+            cancelAnimationFrame(raf);
+            set((s) => ({ playing: false, frame: Math.round(s.frame) }));
+            show();
+        },
+        bake: () => {
+            const q = current(get());
+            if (!q) return null;
+            const data = bakedOf(q);
+            return animation.addAnimation(q.name, data);
+        },
+        load: (list) => {
+            get().stop();
+            const sequences = (list ?? []).map((q, i) => normalizeSequence(q, i));
+            undoStack.length = 0;
+            redoStack.length = 0;
+            restoring = true;
+            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, frame: 0, undoN: 0, redoN: 0 });
+            restoring = false;
+        },
+    };
+});
+
+// strips follow their animation when it is renamed; deleting it leaves the strips (shown red) so nothing is lost
+animHooks.renamed.push((from, to) =>
+    useNlaStore.setState((s) => ({
+        sequences: s.sequences.map((q) => ({
+            ...q,
+            tracks: q.tracks.map((t) => ({
+                ...t,
+                strips: t.strips.map((st) => (st.anim === from ? { ...st, anim: to } : st)),
+            })),
+        })),
+    })),
+);
+
+useNlaStore.subscribe((s, prev) => {
+    if (restoring || s.sequences === prev.sequences) return;
+    const now = performance.now();
+    if (now - lastChange > 600) {
+        undoStack.push(prev.sequences);
+        if (undoStack.length > 100) undoStack.shift();
+        redoStack.length = 0;
+        useNlaStore.setState({ undoN: undoStack.length, redoN: 0 });
+    }
+    lastChange = now;
+});

@@ -1,0 +1,1029 @@
+diff --git a/src/components/preview/PreviewPanel.tsx b/src/components/preview/PreviewPanel.tsx
+index c19b8fa..7cd7085 100644
+--- a/src/components/preview/PreviewPanel.tsx
++++ b/src/components/preview/PreviewPanel.tsx
+@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
+ import { EventBus } from "../../game/EventBus";
+ import { useObjectsStore } from "../../store/object-store";
+ import { useViewStore } from "../../store/view-store";
+-import { animation, useAnimationStore } from "../../game/game-components/animation";
++import { animation, lookAt, useAnimationStore } from "../../game/game-components/animation";
+ import {
+     drawPreview,
+     pickBone,
+@@ -33,6 +33,12 @@ type Drag =
+     | { kind: "move"; bone: Bone; dx: number; dy: number };
+ 
+ const readPose = (b: Bone) => ({ rot: b.poseRel, x: b.poseX, y: b.poseY });
++/** the keyed look of a part at the playhead (stretch, picture swap, opacity, flash) */
++const readLook = (r: Rect) => {
++    const st = useAnimationStore.getState();
++    const keys = st.tracks[r.id];
++    return keys?.length ? lookAt(keys, st.frame) : null;
++};
+ 
+ function Preview() {
+     const mode = useObjectsStore((s) => s.mode);
+@@ -90,7 +96,7 @@ function Preview() {
+             }
+ 
+             const objects = useObjectsStore.getState().objects;
+-            const scene = previewScene(objects, readPose);
++            const scene = previewScene(objects, readPose, readLook);
+             drawn.current = scene.posed;
+ 
+             if (!fit.current) {
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index 09785aa..ea17eec 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -7,6 +7,7 @@ import { deleteObject } from "../../game/game-components/objects/delete";
+ import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+ import { IKConstraint } from "../../game/game-components/ik";
+ import { EventBus } from "../../game/EventBus";
++import { animation, useAnimationStore } from "../../game/game-components/animation";
+ import {
+     useMeshEditStore,
+     type MeshTool,
+@@ -1205,6 +1206,8 @@ function Properties() {
+                 </Group>
+             )}
+ 
++            {posing && <LookGroup r={r} />}
++
+             <Group label="Position (center)">
+                 <NumberField
+                     label="X"
+@@ -1411,6 +1414,77 @@ function Group({
+     );
+ }
+ 
++/**
++ * Smear frames and hit effects (pose mode): stretch, opacity, colour flash and picture swap, keyed on the timeline.
++ * Every change makes a key on the current frame; the part gets its own "look" row under the bones.
++ */
++function LookGroup({ r }: { r: Rect }) {
++    useAnimationStore((s) => s.tracks);
++    useAnimationStore((s) => s.frame);
++    const objects = useObjectsStore((s) => s.objects);
++    const look = animation.lookOf(r.id);
++    const keyed = (useAnimationStore.getState().tracks[r.id] ?? []).length;
++    const pictures = [
++        ...new Set(
++            objects
++                .filter((o): o is Sprite | Mesh => o instanceof Sprite || o instanceof Mesh)
++                .map((o) => o.textureKey),
++        ),
++    ];
++    const set = (patch: Parameters<typeof animation.setLook>[1]) => animation.setLook(r.id, patch);
++    return (
++        <div className="flex flex-col gap-1 border border-[#5a5555] rounded p-2">
++            <div className="text-[11px] uppercase tracking-wide text-[#ff9800] flex items-center justify-between">
++                <span>Look (smear / flash) {keyed ? `· ${keyed} keys` : ""}</span>
++                {keyed > 0 && (
++                    <button
++                        className="normal-case text-[11px] rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-1.5"
++                        onClick={() => animation.clearLook(r.id)}
++                    >
++                        remove
++                    </button>
++                )}
++            </div>
++            <div className="grid grid-cols-2 gap-2">
++                <NumberField label="Stretch X" value={look.sx} onCommit={(v) => set({ sx: Math.max(0.01, v) })} />
++                <NumberField label="Stretch Y" value={look.sy} onCommit={(v) => set({ sy: Math.max(0.01, v) })} />
++                <NumberField label="Opacity 0-1" value={look.alpha} onCommit={(v) => set({ alpha: Math.min(1, Math.max(0, v)) })} />
++                <NumberField label="Flash 0-1" value={look.flash} onCommit={(v) => set({ flash: Math.min(1, Math.max(0, v)) })} />
++            </div>
++            <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
++                Flash colour
++                <input
++                    type="color"
++                    value={look.tint}
++                    onChange={(e) => set({ tint: e.target.value })}
++                    className="w-8 h-6 bg-transparent border-0 p-0"
++                />
++            </label>
++            {(r instanceof Sprite || r instanceof Mesh) && (
++                <label className="flex flex-col gap-0.5 text-xs text-[#b5b0b0]">
++                    Picture (smear image)
++                    <select
++                        value={look.img}
++                        onChange={(e) => set({ img: e.target.value })}
++                        className="bg-[#2e2c2c] border border-[#5a5555] rounded px-1 py-0.5 text-white"
++                    >
++                        <option value="">its own picture</option>
++                        {pictures.map((p) => (
++                            <option key={p} value={p}>
++                                {p}
++                            </option>
++                        ))}
++                    </select>
++                </label>
++            )}
++            <div className="text-[10px] text-[#878080]">
++                Stretch is along the part's own axes, around its centre. Each change keys the current frame; the
++                Preview panel and the exports show it (the editor view shows opacity, flash and stretch of sprites).
++            </div>
++        </div>
++    );
++}
++
+ /** attachment points of a bone: named spots a game can attach effects / weapons to */
+ function PointsGroup({ bone }: { bone: Bone }) {
+     return (
+diff --git a/src/components/timelines/Timeline.tsx b/src/components/timelines/Timeline.tsx
+index f882272..caee673 100644
+--- a/src/components/timelines/Timeline.tsx
++++ b/src/components/timelines/Timeline.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState } from "react";
+ import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+ import { IKConstraint } from "../../game/game-components/ik";
++import { Rect } from "../../game/game-components/objects/objetcs/Rect";
+ import { useObjectsStore } from "../../store/object-store";
+ import {
+     animation,
+@@ -308,6 +309,26 @@ export default function Timeline() {
+         });
+     }
+ 
++    // parts with a look track (smear / flash / opacity keys) get a row too
++    for (const o of objects) {
++        if (!(o instanceof Rect) || !o.alive || !tracks[o.id]?.length) continue;
++        rows.push({
++            depth: 0,
++            bone: {
++                id: o.id,
++                name: `${o.name} (look)`,
++                icon: "✨",
++                get isActive() {
++                    return useObjectsStore.getState().selected === o;
++                },
++                get isSelected() {
++                    return useObjectsStore.getState().selected === o;
++                },
++                select: () => o.select(),
++            },
++        });
++    }
++
+     const selectedSet = new Set(selected);
+     const firstSel = selected.length ? parseSel(selected[0]) : null;
+     const selInterp: Interp =
+diff --git a/src/export/README.md b/src/export/README.md
+index 8efc472..e6b535a 100644
+--- a/src/export/README.md
++++ b/src/export/README.md
+@@ -84,3 +84,11 @@ It needs these files next to it: `format.ts`, `binary.ts`, `runtime.ts`, `effect
+ With **Embed images** ticked (default) the export file carries its pictures (`images`, PNG data URLs; in `.skel` raw PNG bytes
+ at the end of the body, before the string table). The Phaser plugin turns them into textures itself, so you load one file and
+ nothing else. A texture you already loaded under the same name is used instead. `Skeleton.ready` is true once they are decoded.
++
++## Smear frames and hit effects (part look)
++`animation.look` maps a part name to keys: `sx`, `sy` (stretch along the part's own x / y axes, around its centre),
++`alpha`, `flash` + `tint` (the picture blended toward a colour, only where it is opaque) and `image` (draw another picture,
++e.g. a hand-drawn smear, instead of the part's own). Numbers blend as `interp` says; `tint` and `image` hold until the next
++key. `solve()` returns the blended values as `part.look`; the Phaser plugin applies them (flash is a full tint fill in
++Phaser, so it switches on above a small amount instead of blending). In the editor: pose mode, select a part, "Look" panel
++in the inspector; each change keys the current frame, and the part gets a ✨ row on the timeline.
+diff --git a/src/export/binary.ts b/src/export/binary.ts
+index 79c5438..950e97d 100644
+--- a/src/export/binary.ts
++++ b/src/export/binary.ts
+@@ -15,13 +15,14 @@ import type {
+     ExportIK,
+     ExportInterp,
+     ExportKey,
++    ExportLookKey,
+     ExportMeshVertex,
+     ExportPart,
+     ExportPoint,
+ } from "./format";
+ 
+ export const MAGIC = 0x4c454b53; // "SKEL" as bytes S K E L
+-export const BINARY_VERSION = 1;
++export const BINARY_VERSION = 2;
+ const NONE = 0xffff;
+ 
+ /** field order of an effect record: n = float32, s = string, b = byte (0 / 1) */
+@@ -214,6 +215,20 @@ export function encodeBinary(data: ExportData): Uint8Array {
+                 }
+             }
+         }
++        // look keys (version 2): smear / flash / opacity / picture swap per part
++        const look = Object.entries(a.look ?? {}).filter(([, k]) => k.length);
++        w.uv(look.length);
++        for (const [part, keys] of look) {
++            w.s(part); w.uv(keys.length);
++            w.u32s(keys.map((k) => k.frame));
++            w.f32s(keys.map((k) => k.sx)); w.f32s(keys.map((k) => k.sy));
++            w.f32s(keys.map((k) => k.alpha)); w.f32s(keys.map((k) => k.flash));
++            for (const k of keys) {
++                w.u8(INTERPS.indexOf(k.interp) | (k.tint ? 4 : 0) | (k.image ? 8 : 0));
++                if (k.tint) w.s(k.tint);
++                if (k.image) w.s(k.image);
++            }
++        }
+     }
+ 
+     // embedded images (optional section; older readers stop before it)
+@@ -273,7 +288,7 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+     if (!isBinary(r.buf)) throw new Error("not a SKEL file");
+     r.pos = 4;
+     const version = r.u16();
+-    if (version !== BINARY_VERSION) throw new Error(`unsupported SKEL version ${version}`);
++    if (version !== 1 && version !== 2) throw new Error(`unsupported SKEL version ${version}`);
+     r.u16();
+     const tableAt = r.u32();
+     // string table
+@@ -430,6 +445,26 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+                 a.effects.push(c);
+             }
+         }
++        if (version >= 2) {
++            const nl = r.uv();
++            if (nl) a.look = {};
++            for (let k = 0; k < nl; k++) {
++                const part = r.s(), n = r.uv();
++                const fr = r.u32s(n), sx = r.f32s(n), sy = r.f32s(n), al = r.f32s(n), fl = r.f32s(n);
++                const keys: ExportLookKey[] = [];
++                for (let q = 0; q < n; q++) {
++                    const m = r.u8();
++                    const key: ExportLookKey = {
++                        frame: fr[q], time: fr[q] / fps, sx: sx[q], sy: sy[q], alpha: al[q], flash: fl[q],
++                        interp: INTERPS[m & 3],
++                    };
++                    if (m & 4) key.tint = r.s();
++                    if (m & 8) key.image = r.s();
++                    keys.push(key);
++                }
++                a.look![part] = keys;
++            }
++        }
+         animations[name] = a;
+     }
+ 
+diff --git a/src/export/export-animation.ts b/src/export/export-animation.ts
+index b772e9c..02893a0 100644
+--- a/src/export/export-animation.ts
++++ b/src/export/export-animation.ts
+@@ -10,8 +10,10 @@ import type { FxClip } from "../game/game-components/animation";
+ import { isDesktop, desktopSaveText } from "../platform/desktop";
+ import {
+     sample,
++    lookAt,
+     useAnimationStore,
+     type AnimData,
++    type Key,
+ } from "../game/game-components/animation";
+ import type {
+     ExportAnimation,
+@@ -23,6 +25,7 @@ import type {
+     ExportIK,
+     ExportPoint,
+     ExportKey,
++    ExportLookKey,
+     ExportPart,
+     ExportMeshVertex,
+ } from "./format";
+@@ -109,6 +112,7 @@ function buildOneAnimation(
+     warnings: string[],
+     pointNames: Set<string> = new Set(),
+     effectNames: Map<string, string> = new Map(),
++    partIdToName: Map<string, string> = new Map(),
+ ): { animation: ExportAnimation; keyCount: number } {
+     const animBones: Record<string, ExportKey[]> = {};
+     let keyCount = 0;
+@@ -232,6 +236,32 @@ function buildOneAnimation(
+         });
+     }
+ 
++    // look keys (smear / flash / opacity) per part
++    const look: Record<string, ExportLookKey[]> = {};
++    for (const [id, keys] of Object.entries(anim.tracks)) {
++        const part = partIdToName.get(id);
++        if (!part || !keys.length) continue;
++        const at = (frame: number, k?: Key): ExportLookKey => {
++            const l = lookAt(keys, frame);
++            return {
++                frame,
++                time: frame / anim.fps,
++                sx: l.sx,
++                sy: l.sy,
++                alpha: l.alpha,
++                flash: l.flash,
++                ...(l.flash > 0 ? { tint: l.tint } : {}),
++                ...(l.img ? { image: l.img } : {}),
++                interp: bake ? "linear" : (k?.interp ?? "linear"),
++            };
++        };
++        if (bake) {
++            const out: ExportLookKey[] = [];
++            for (let f = 0; f <= anim.end; f++) out.push(at(f));
++            look[part] = out;
++        } else look[part] = keys.map((k) => at(k.frame, k));
++    }
++
+     return {
+         animation: {
+             fps: anim.fps,
+@@ -242,6 +272,7 @@ function buildOneAnimation(
+             bones: animBones,
+             ...(events.length ? { events } : {}),
+             ...(clips.length ? { effects: clips } : {}),
++            ...(Object.keys(look).length ? { look } : {}),
+         },
+         keyCount,
+     };
+@@ -332,6 +363,8 @@ export function buildExport(options: ExportOptions): ExportResult {
+     const boneIdToName = new Map<string, string>();
+     for (const [bone, name] of boneNames) boneIdToName.set(bone.id, name);
+ 
++    const partIdToName = new Map<string, string>(rects.map((r, i) => [r.id, partNames[i]]));
++
+     const parts: ExportPart[] = rects.map((r, i) => {
+         const s = r.snapshot(); // setup placement, also while posing
+         const width = r.rect.width * s.scaleX;
+@@ -476,6 +509,7 @@ export function buildExport(options: ExportOptions): ExportResult {
+             warnings,
+             pointNames,
+             effectNames,
++            partIdToName,
+         );
+         animations[animName] = animation;
+         totalKeys += keyCount;
+diff --git a/src/export/format.ts b/src/export/format.ts
+index 711ed6b..a1e4e41 100644
+--- a/src/export/format.ts
++++ b/src/export/format.ts
+@@ -237,6 +237,27 @@ export type ExportKey = {
+     direct?: boolean;
+ };
+ 
++/**
++ * A key of a part's "look" (smear frames, hit flashes). Between two keys the numbers blend as `interp` says;
++ * `tint` and `image` hold until the next key. Stretch is along the part's own x / y axes, around its centre.
++ */
++export type ExportLookKey = {
++    frame: number;
++    time: number;
++    /** stretch along the part's x axis (1 = none) */
++    sx: number;
++    sy: number;
++    /** 0..1 */
++    alpha: number;
++    /** 0..1: how far the picture is tinted to `tint` */
++    flash: number;
++    /** "#rrggbb", the flash colour */
++    tint?: string;
++    /** draw this picture (a part's `image` name) instead of the part's own */
++    image?: string;
++    interp: ExportInterp;
++};
++
+ export type ExportAnimation = {
+     fps: number;
+     /** last frame (frames run 0..end) */
+@@ -252,6 +273,8 @@ export type ExportAnimation = {
+     events?: ExportEvent[];
+     /** effects this animation starts, sorted by frame (missing when there are none) */
+     effects?: ExportFxClip[];
++    /** look keys per part name, sorted by frame (missing when there are none) */
++    look?: Record<string, ExportLookKey[]>;
+ };
+ 
+ export type ExportData = {
+diff --git a/src/export/render-frames.ts b/src/export/render-frames.ts
+index 19b28f6..09ebba7 100644
+--- a/src/export/render-frames.ts
++++ b/src/export/render-frames.ts
+@@ -1,7 +1,8 @@
+-import { sample, useAnimationStore } from "../game/game-components/animation";
++import { lookAt, sample, useAnimationStore } from "../game/game-components/animation";
+ import {
+     drawPreview,
+     previewScene,
++    stretched,
+     type PreviewPart,
+ } from "../game/game-components/preview";
+ import { FxPlayer } from "../effects/player";
+@@ -49,10 +50,17 @@ export const hasEffects = (name: string) => animationData(name).fx.length > 0;
+ 
+ const sceneAt = (name: string, frame: number) => {
+     const data = animationData(name);
+-    return previewScene(useObjectsStore.getState().objects, (b) => {
+-        const keys = data.tracks[b.id];
+-        return (keys && sample(keys, frame)) || { rot: 0, x: 0, y: 0 };
+-    });
++    return previewScene(
++        useObjectsStore.getState().objects,
++        (b) => {
++            const keys = data.tracks[b.id];
++            return (keys && sample(keys, frame)) || { rot: 0, x: 0, y: 0 };
++        },
++        (r) => {
++            const keys = data.tracks[r.id];
++            return keys?.length ? lookAt(keys, frame) : null;
++        },
++    );
+ };
+ 
+ const extent = (parts: PreviewPart[], box: number[]) => {
+@@ -63,21 +71,7 @@ const extent = (parts: PreviewPart[], box: number[]) => {
+         box[3] = Math.max(box[3], y);
+     };
+     for (const p of parts) {
+-        if (p.kind === "mesh") p.points.forEach((q) => add(q.x, q.y));
+-        else {
+-            const c = Math.cos(p.rot);
+-            const s = Math.sin(p.rot);
+-            for (const [lx, ly] of [
+-                [-1, -1],
+-                [1, -1],
+-                [1, 1],
+-                [-1, 1],
+-            ])
+-                add(
+-                    p.x + (lx * p.width * c - ly * p.height * s) / 2,
+-                    p.y + (lx * p.width * s + ly * p.height * c) / 2,
+-                );
+-        }
++        for (const q of stretched(p)) add(q.x, q.y);
+     }
+ };
+ 
+diff --git a/src/export/runtime.ts b/src/export/runtime.ts
+index f1b85e2..666a500 100644
+--- a/src/export/runtime.ts
++++ b/src/export/runtime.ts
+@@ -13,6 +13,7 @@ import type {
+     ExportFxClip,
+     ExportIK,
+     ExportKey,
++    ExportLookKey,
+ } from "./format";
+ 
+ export type PoseDelta = { rotation: number; x: number; y: number };
+@@ -148,6 +149,31 @@ export type SolvedVertex = {
+     v: number;
+ };
+ 
++export type SolvedLook = { sx: number; sy: number; alpha: number; flash: number; tint: string; image: string };
++
++/** a part's look at `frame` from its look keys: numbers blend as the key says, tint and image hold */
++export function sampleLook(keys: ExportLookKey[], frame: number): SolvedLook {
++    const n = keys.length;
++    let i = 0;
++    while (i + 1 < n && keys[i + 1].frame <= frame) i++;
++    const a = keys[i];
++    const b = keys[Math.min(n - 1, i + 1)];
++    let t = 0;
++    if (frame > a.frame && b !== a && a.interp !== "step") {
++        t = (frame - a.frame) / (b.frame - a.frame);
++        if (a.interp === "smooth") t = t * t * (3 - 2 * t);
++    }
++    const mix = (x: number, y: number) => x + (y - x) * t;
++    return {
++        sx: mix(a.sx, b.sx),
++        sy: mix(a.sy, b.sy),
++        alpha: mix(a.alpha, b.alpha),
++        flash: mix(a.flash, b.flash),
++        tint: (a.flash <= 0 && b.flash > 0 ? b.tint : a.tint) ?? "#ffffff",
++        image: a.image ?? "",
++    };
++}
++
+ export type SolvedPart = {
+     name: string;
+     type: "rect" | "sprite" | "mesh";
+@@ -160,6 +186,8 @@ export type SolvedPart = {
+     height: number;
+     color: string;
+     visible: boolean;
++    /** smear / flash / opacity of this part at this frame (missing = plain) */
++    look?: SolvedLook;
+     /** meshes only: skinned vertex positions in world space + UVs */
+     vertices?: SolvedVertex[];
+     /** meshes only: triangle indices (same as export) */
+@@ -274,6 +302,9 @@ export function solve(
+             height: p.height,
+             color: p.color,
+             visible: p.visible,
++            ...(anim?.look?.[p.name]?.length
++                ? { look: sampleLook(anim.look[p.name], frame) }
++                : {}),
+         };
+         const b = p.bone ? bones[p.bone] : null;
+ 
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index dc6cc5e..72b2ea8 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -1,11 +1,13 @@
+ import { create } from "zustand";
+ import type { Scene } from "phaser";
+ import { Bone } from "./objects/objetcs/Bone";
++import { Rect } from "./objects/objetcs/Rect";
+ import { IKConstraint } from "./ik";
+ import { useEffectsStore } from "../../store/effects-store";
+ import type { ObjectBuilder } from "./objects/object-builder";
+ import { useObjectsStore } from "../../store/object-store";
+ import { history } from "./history";
++import { DEFAULT_LOOK, type Look } from "./look";
+ import { useViewStore } from "../../store/view-store";
+ 
+ /** is there a pose view to animate? pose mode, or the split view's pose side next to the setup editor */
+@@ -28,6 +30,9 @@ export type Key = {
+      * range of motion instead of taking the shortest path.
+      */
+     direct?: boolean;
++    /** look tracks only (the track id is a rect / sprite / mesh id): see look.ts. x = sx, y = sy, px = alpha, py = flash */
++    tint?: string;
++    img?: string;
+     /**
+      * IK tracks only (the track id is the IK's id): x / y are the TARGET in world space and px / py the POLE.
+      * Bone tracks never have them.
+@@ -258,6 +263,27 @@ export function lerpAngle(a: number, b: number, t: number): number {
+     return a + d * t;
+ }
+ 
++/** the look of a part at frame `f` from its look track (the part's own look when there are no keys) */
++export function lookAt(keys: Key[] | undefined, f: number): Look {
++    if (!keys || !keys.length) return { ...DEFAULT_LOOK };
++    const s = sample(keys, f)!;
++    // the colour and the picture hold until the next key that changes them
++    let held = keys[0];
++    let next: Key | undefined;
++    for (const k of keys) if (k.frame <= f) held = k;
++    for (const k of keys) if (k.frame > f) { next = k; break; }
++    // a key without flash has no colour of its own: fade in toward the next key's colour
++    const fromNext = held.py !== undefined && held.py <= 0 && !!next && (next.py ?? 0) > 0;
++    return {
++        sx: s.x,
++        sy: s.y,
++        alpha: s.px ?? 1,
++        flash: s.py ?? 0,
++        tint: (fromNext ? next!.tint : held.tint) || DEFAULT_LOOK.tint,
++        img: held.img ?? "",
++    };
++}
++
+ /** The pose of a track at frame `f` (holds the first / last key outside the range). Null if there are no keys. */
+ export function sample(
+     keys: Key[],
+@@ -555,6 +581,12 @@ class Animation {
+             for (const o of useObjectsStore.getState().objects) {
+                 if (o instanceof Bone && o.alive && !o.parent) o.layout();
+             }
++            // parts: stretch, picture swap, opacity, flash (pose mode only: setup always shows the plain image)
++            for (const o of useObjectsStore.getState().objects) {
++                if (!(o instanceof Rect) || !o.alive) continue;
++                const keys = tracks[o.id];
++                o.setLook(keys?.length && Bone.mode === "pose" ? lookAt(keys, frame) : null);
++            }
+             // IK handles follow their keys (the chain re-solves toward them); an IK without keys just sits on its chain
+             if (Bone.mode === "pose") {
+                 for (const c of IKConstraint.all) {
+@@ -729,6 +761,45 @@ class Animation {
+     }
+ 
+     /** key one bone on any frame (double click in the timeline): keeps what the track already says there */
++    /** the look of a part on the current frame (its keys blended, or the plain one) */
++    lookOf(partId: string): Look {
++        const st = useAnimationStore.getState();
++        return lookAt(st.tracks[partId], Math.round(st.frame));
++    }
++
++    /** change the look of a part on the current frame: makes (or updates) a key there */
++    setLook(partId: string, patch: Partial<Look>) {
++        if (!animating() || !this.builder) return;
++        const st = useAnimationStore.getState();
++        const f = Math.min(st.end, Math.max(0, Math.round(st.frame)));
++        const tracks = copyTracks(st.tracks);
++        const old = tracks[partId] ?? [];
++        const now = { ...lookAt(old, f), ...patch };
++        const prev = old.find((k) => k.frame === f);
++        tracks[partId] = putKey(old, {
++            frame: f,
++            rot: 0,
++            x: now.sx,
++            y: now.sy,
++            px: now.alpha,
++            py: now.flash,
++            tint: now.tint,
++            img: now.img,
++            // a picture swap must not blend: hold it until the next key
++            interp: prev?.interp ?? (patch.img !== undefined ? "step" : "linear"),
++        });
++        this.commit(tracks, [keyId(partId, f)]);
++    }
++
++    /** drop every look key of a part */
++    clearLook(partId: string) {
++        const st = useAnimationStore.getState();
++        if (!st.tracks[partId]) return;
++        const tracks = copyTracks(st.tracks);
++        delete tracks[partId];
++        this.commit(tracks, []);
++    }
++
+     insertKeyAt(boneId: string, frame: number) {
+         if (!animating() || !this.builder) return;
+         const st = useAnimationStore.getState();
+diff --git a/src/game/game-components/look.ts b/src/game/game-components/look.ts
+new file mode 100644
+index 0000000..9a0cc2c
+--- /dev/null
++++ b/src/game/game-components/look.ts
+@@ -0,0 +1,25 @@
++/**
++ * A part's "look" at one moment: how it is drawn on top of the bone pose. Keyed on the timeline like a bone.
++ * Smear frames: stretch (sx, sy, along the part's own x / y axes, around its centre) and swap the picture (img).
++ * Hit effects: opacity (alpha) and a colour flash (tint blended in by `flash`, 0..1).
++ * Dependency free: the preview, the exporters and the game runtime all read it.
++ */
++export type Look = {
++    sx: number;
++    sy: number;
++    alpha: number;
++    flash: number;
++    /** "#rrggbb" flash colour */
++    tint: string;
++    /** texture / image name to draw instead of the part's own, "" = its own */
++    img: string;
++};
++
++export const DEFAULT_LOOK: Look = { sx: 1, sy: 1, alpha: 1, flash: 0, tint: "#ffffff", img: "" };
++
++export const isDefaultLook = (l: Look | null | undefined) =>
++    !l ||
++    (l.sx === 1 && l.sy === 1 && l.alpha === 1 && l.flash <= 0 && !l.img);
++
++/** `#rrggbb` -> 0xrrggbb */
++export const lookColor = (t: string) => parseInt(t.replace("#", ""), 16) || 0;
+diff --git a/src/game/game-components/objects/objetcs/Rect.ts b/src/game/game-components/objects/objetcs/Rect.ts
+index bb9d0da..2317298 100644
+--- a/src/game/game-components/objects/objetcs/Rect.ts
++++ b/src/game/game-components/objects/objetcs/Rect.ts
+@@ -1,3 +1,4 @@
++import { isDefaultLook, type Look } from "../../look";
+ import { Scene, Math as PMath, GameObjects, Geom } from "phaser";
+ import { rect_config } from "../configuration";
+ import type { Grid } from "../../grid";
+@@ -40,6 +41,8 @@ type Drag =
+ export class Rect implements BoneAttachment {
+     scene: Scene;
+     rect: Phaser.GameObjects.Rectangle;
++    /** how the keyed look (stretch / flash / opacity / picture swap, pose mode) changes the picture; null = plain */
++    look: Look | null = null;
+ 
+     // Pivot is stored relative to the rect (in fractions of width/height from
+     // the center, so 0,0 = center). That keeps it attached to the rect when
+@@ -412,6 +415,16 @@ export class Rect implements BoneAttachment {
+     }
+ 
+     /** called by the bone (pose mode only) whenever it moves or rotates */
++    /** pose mode: show this look (null = plain). Sprites and meshes draw it; a plain rectangle ignores it. */
++    setLook(look: Look | null) {
++        if (isDefaultLook(look) && isDefaultLook(this.look)) return;
++        this.look = look;
++        this.onLook();
++    }
++
++    /** override: put `this.look` on the picture */
++    protected onLook() {}
++
+     followBone() {
+         const b = this.parentBone;
+         if (!b) return;
+diff --git a/src/game/game-components/objects/objetcs/Sprite.ts b/src/game/game-components/objects/objetcs/Sprite.ts
+index 88b1d91..abe016a 100644
+--- a/src/game/game-components/objects/objetcs/Sprite.ts
++++ b/src/game/game-components/objects/objetcs/Sprite.ts
+@@ -1,3 +1,4 @@
++import { lookColor } from "../../look";
+ import { Scene, GameObjects, Geom } from "phaser";
+ import { Rect, type RectState } from "./Rect";
+ import type { sprite_config } from "../configuration";
+@@ -82,11 +83,22 @@ export class Sprite extends Rect {
+         const img = this.image;
+         if (!img) return;
+         const r = this.rect;
++        const l = this.look;
++        const key = l?.img && this.scene.textures.exists(l.img) ? l.img : this.textureKey;
++        if (img.texture.key !== key) img.setTexture(key);
+         img.setPosition(r.x, r.y)
+             .setRotation(r.rotation)
+-            .setDisplaySize(r.displayWidth, r.displayHeight)
++            .setDisplaySize(r.displayWidth * (l?.sx ?? 1), r.displayHeight * (l?.sy ?? 1))
+             .setDepth(r.depth)
++            .setAlpha(l?.alpha ?? 1)
+             .setVisible(this.alive && !this.hidden);
++        // flash: a tint toward the colour (the Preview panel and the exports blend it exactly)
++        if (l && l.flash > 0.001) img.setTintFill(lookColor(l.tint));
++        else img.clearTint();
++    }
++
++    protected onLook() {
++        this.syncImage();
+     }
+ 
+     /** change the image (the size stays as it is) */
+diff --git a/src/game/game-components/preview.ts b/src/game/game-components/preview.ts
+index 8abfa4a..d27487f 100644
+--- a/src/game/game-components/preview.ts
++++ b/src/game/game-components/preview.ts
+@@ -3,6 +3,7 @@
+  * the pose while you keep editing in setup. Same maths as Bone.layout and Mesh's skinning.
+  */
+ import { bindToCurve, followCurve } from "../../export/runtime";
++import { isDefaultLook, lookColor, type Look } from "./look";
+ import type { Obj } from "../../store/object-store";
+ import { Bone } from "./objects/objetcs/Bone";
+ import { Rect } from "./objects/objetcs/Rect";
+@@ -20,6 +21,11 @@ export type PreviewPart =
+           points: P[];
+           uvs: { u: number; v: number }[];
+           indices: number[];
++          /** the part's centre and angle (the stretch is around it) */
++          cx: number;
++          cy: number;
++          rot: number;
++          look?: Look | null;
+       }
+     | {
+           kind: "sprite" | "rect";
+@@ -30,6 +36,7 @@ export type PreviewPart =
+           width: number;
+           height: number;
+           color: number;
++          look?: Look | null;
+       };
+ 
+ /** point in a bone's frame -> world */
+@@ -89,6 +96,8 @@ export function skeleton(
+ export function previewScene(
+     objects: Obj[],
+     pose: ((b: Bone) => PosedValues) | null,
++    /** the keyed look of a part (stretch / flash / opacity / picture swap), null = plain */
++    look?: (r: Rect) => Look | null,
+ ) {
+     const bones = objects.filter(
+         (o): o is Bone => o instanceof Bone && o.alive,
+@@ -126,6 +135,7 @@ export function previewScene(
+                 width,
+                 height,
+                 color: r.rect.fillColor,
++                look: look?.(r),
+             });
+             continue;
+         }
+@@ -182,92 +192,162 @@ export function previewScene(
+             points,
+             uvs: r.vertices.map((v) => ({ u: v.u, v: v.v })),
+             indices: r.indices,
++            cx: center.x,
++            cy: center.y,
++            rot,
++            look: look?.(r),
+         });
+     }
+ 
+     return { parts, bones: [...posed.values()], posed };
+ }
+ 
++type Img = CanvasImageSource & { width: number; height: number };
++
++/** a part's corners / points after its look's stretch */
++export function stretched(part: PreviewPart): P[] {
++    const l = part.look;
++    if (part.kind === "mesh") {
++        if (!l || (l.sx === 1 && l.sy === 1)) return part.points;
++        const c = Math.cos(part.rot);
++        const s = Math.sin(part.rot);
++        return part.points.map((p) => {
++            const dx = p.x - part.cx;
++            const dy = p.y - part.cy;
++            const lx = (dx * c + dy * s) * l.sx;
++            const ly = (-dx * s + dy * c) * l.sy;
++            return { x: part.cx + lx * c - ly * s, y: part.cy + lx * s + ly * c };
++        });
++    }
++    const c = Math.cos(part.rot);
++    const s = Math.sin(part.rot);
++    const hw = (part.width / 2) * (l?.sx ?? 1);
++    const hh = (part.height / 2) * (l?.sy ?? 1);
++    return [
++        [-hw, -hh],
++        [hw, -hh],
++        [hw, hh],
++        [-hw, hh],
++    ].map(([x, y]) => ({ x: part.x + x * c - y * s, y: part.y + x * s + y * c }));
++}
++
++/** draw one part, no look effects except stretch and the picture swap */
++function drawPart(
++    ctx: CanvasRenderingContext2D,
++    part: PreviewPart,
++    image: (key: string) => Img | null,
++    pixel: number,
++) {
++    const l = part.look;
++    if (part.kind !== "mesh") {
++        ctx.save();
++        ctx.translate(part.x, part.y);
++        ctx.rotate(part.rot);
++        ctx.scale(l?.sx ?? 1, l?.sy ?? 1);
++        const img =
++            part.kind === "sprite"
++                ? image(l?.img || part.texture) ?? image(part.texture)
++                : null;
++        if (img)
++            ctx.drawImage(img, -part.width / 2, -part.height / 2, part.width, part.height);
++        else if (part.kind === "rect") {
++            ctx.fillStyle = `#${part.color.toString(16).padStart(6, "0")}`;
++            ctx.fillRect(-part.width / 2, -part.height / 2, part.width, part.height);
++        }
++        ctx.restore();
++        return;
++    }
++
++    const img = image(l?.img || part.texture) ?? image(part.texture);
++    if (!img) return;
++    const pts = stretched(part);
++    for (let t = 0; t + 2 < part.indices.length; t += 3) {
++        const ids = [part.indices[t], part.indices[t + 1], part.indices[t + 2]];
++        const d = ids.map((i) => pts[i]);
++        const s = ids.map((i) => ({
++            x: part.uvs[i].u * img.width,
++            y: part.uvs[i].v * img.height,
++        }));
++        // the affine transform that carries the picture's triangle onto the posed one
++        const det =
++            (s[1].x - s[0].x) * (s[2].y - s[0].y) -
++            (s[2].x - s[0].x) * (s[1].y - s[0].y);
++        if (Math.abs(det) < 1e-9) continue;
++        const solve = (v0: number, v1: number, v2: number) => {
++            const a =
++                ((v1 - v0) * (s[2].y - s[0].y) - (v2 - v0) * (s[1].y - s[0].y)) / det;
++            const b =
++                ((v2 - v0) * (s[1].x - s[0].x) - (v1 - v0) * (s[2].x - s[0].x)) / det;
++            return [a, b, v0 - a * s[0].x - b * s[0].y];
++        };
++        const [a, c, e] = solve(d[0].x, d[1].x, d[2].x);
++        const [b, e2, f] = solve(d[0].y, d[1].y, d[2].y);
++
++        const mx = (d[0].x + d[1].x + d[2].x) / 3;
++        const my = (d[0].y + d[1].y + d[2].y) / 3;
++        ctx.save();
++        ctx.beginPath();
++        d.forEach((p, i) => {
++            const len = Math.hypot(p.x - mx, p.y - my) || 1;
++            const x = p.x + ((p.x - mx) / len) * pixel;
++            const y = p.y + ((p.y - my) / len) * pixel;
++            if (i === 0) ctx.moveTo(x, y);
++            else ctx.lineTo(x, y);
++        });
++        ctx.closePath();
++        ctx.clip();
++        ctx.transform(a, b, c, e2, e, f);
++        ctx.drawImage(img, 0, 0);
++        ctx.restore();
++    }
++}
++
+ /** draw the parts on a 2D canvas (the context is already in world coordinates) */
+ export function drawPreview(
+     ctx: CanvasRenderingContext2D,
+     parts: PreviewPart[],
+-    image: (key: string) => (CanvasImageSource & { width: number; height: number }) | null,
++    image: (key: string) => Img | null,
+     /** world units per screen pixel: neighbouring triangles overlap by this much, so no seams show */
+     pixel: number,
+ ) {
+     for (const part of parts) {
+-        if (part.kind !== "mesh") {
+-            ctx.save();
+-            ctx.translate(part.x, part.y);
+-            ctx.rotate(part.rot);
+-            const img = part.kind === "sprite" ? image(part.texture) : null;
+-            if (img)
+-                ctx.drawImage(
+-                    img,
+-                    -part.width / 2,
+-                    -part.height / 2,
+-                    part.width,
+-                    part.height,
+-                );
+-            else if (part.kind === "rect") {
+-                ctx.fillStyle = `#${part.color.toString(16).padStart(6, "0")}`;
+-                ctx.fillRect(
+-                    -part.width / 2,
+-                    -part.height / 2,
+-                    part.width,
+-                    part.height,
+-                );
+-            }
+-            ctx.restore();
++        const l = part.look;
++        const alpha = l ? l.alpha : 1;
++        const flash = l ? l.flash : 0;
++        if (alpha <= 0.001) continue;
++        if (isDefaultLook(l) || (alpha >= 0.999 && flash <= 0.001)) {
++            drawPart(ctx, part, image, pixel);
+             continue;
+         }
+-
+-        const img = image(part.texture);
+-        if (!img) continue;
+-        for (let t = 0; t + 2 < part.indices.length; t += 3) {
+-            const ids = [part.indices[t], part.indices[t + 1], part.indices[t + 2]];
+-            const d = ids.map((i) => part.points[i]);
+-            const s = ids.map((i) => ({
+-                x: part.uvs[i].u * img.width,
+-                y: part.uvs[i].v * img.height,
+-            }));
+-            // the affine transform that carries the picture's triangle onto the posed one
+-            const det =
+-                (s[1].x - s[0].x) * (s[2].y - s[0].y) -
+-                (s[2].x - s[0].x) * (s[1].y - s[0].y);
+-            if (Math.abs(det) < 1e-9) continue;
+-            const solve = (v0: number, v1: number, v2: number) => {
+-                const a =
+-                    ((v1 - v0) * (s[2].y - s[0].y) -
+-                        (v2 - v0) * (s[1].y - s[0].y)) /
+-                    det;
+-                const b =
+-                    ((v2 - v0) * (s[1].x - s[0].x) -
+-                        (v1 - v0) * (s[2].x - s[0].x)) /
+-                    det;
+-                return [a, b, v0 - a * s[0].x - b * s[0].y];
+-            };
+-            const [a, c, e] = solve(d[0].x, d[1].x, d[2].x);
+-            const [b, e2, f] = solve(d[0].y, d[1].y, d[2].y);
+-
+-            const mx = (d[0].x + d[1].x + d[2].x) / 3;
+-            const my = (d[0].y + d[1].y + d[2].y) / 3;
+-            ctx.save();
+-            ctx.beginPath();
+-            d.forEach((p, i) => {
+-                const len = Math.hypot(p.x - mx, p.y - my) || 1;
+-                const x = p.x + ((p.x - mx) / len) * pixel;
+-                const y = p.y + ((p.y - my) / len) * pixel;
+-                if (i === 0) ctx.moveTo(x, y);
+-                else ctx.lineTo(x, y);
+-            });
+-            ctx.closePath();
+-            ctx.clip();
+-            ctx.transform(a, b, c, e2, e, f);
+-            ctx.drawImage(img, 0, 0);
+-            ctx.restore();
++        // opacity and flash act on the finished part (not on each triangle): draw it to its own canvas first
++        const pts = stretched(part);
++        const xs = pts.map((p) => p.x);
++        const ys = pts.map((p) => p.y);
++        const x0 = Math.min(...xs) - pixel;
++        const y0 = Math.min(...ys) - pixel;
++        const w = Math.max(1, Math.min(4096, Math.ceil((Math.max(...xs) + pixel - x0) / pixel)));
++        const h = Math.max(1, Math.min(4096, Math.ceil((Math.max(...ys) + pixel - y0) / pixel)));
++        const tmp = document.createElement("canvas");
++        tmp.width = w;
++        tmp.height = h;
++        const t = tmp.getContext("2d");
++        if (!t) {
++            drawPart(ctx, part, image, pixel);
++            continue;
++        }
++        t.setTransform(1 / pixel, 0, 0, 1 / pixel, -x0 / pixel, -y0 / pixel);
++        drawPart(t, part, image, pixel);
++        if (flash > 0.001) {
++            t.setTransform(1, 0, 0, 1, 0, 0);
++            t.globalCompositeOperation = "source-atop";
++            t.globalAlpha = Math.min(1, flash);
++            t.fillStyle = `#${lookColor(l!.tint).toString(16).padStart(6, "0")}`;
++            t.fillRect(0, 0, w, h);
+         }
++        ctx.save();
++        ctx.globalAlpha *= Math.min(1, alpha);
++        ctx.drawImage(tmp, x0, y0, w * pixel, h * pixel);
++        ctx.restore();
+     }
+ }
+ 
+diff --git a/src/store/object-store.ts b/src/store/object-store.ts
+index ea5a3c5..de0ae55 100644
+--- a/src/store/object-store.ts
++++ b/src/store/object-store.ts
+@@ -85,7 +85,10 @@ const applyMode = (objects: Obj[], mode: BoneMode) => {
+         Bone.mode = "setup";
+     }
+     bones.filter((b) => !b.parent).forEach((b) => b.layout()); // re-layout every chain (+ rects follow in pose)
+-    if (mode === "setup") rects.forEach((r) => r.exitPose());
++    if (mode === "setup") {
++        rects.forEach((r) => r.exitPose());
++        rects.forEach((r) => r.setLook(null));
++    }
+     rects.forEach((r) => r.setLocked(mode === "pose"));
+ };
+ 

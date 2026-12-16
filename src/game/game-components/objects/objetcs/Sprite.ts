@@ -1,3 +1,4 @@
+import { lookColor } from "../../look";
 import { Scene, GameObjects, Geom } from "phaser";
 import { Rect, type RectState } from "./Rect";
 import type { sprite_config } from "../configuration";
@@ -82,11 +83,22 @@ export class Sprite extends Rect {
         const img = this.image;
         if (!img) return;
         const r = this.rect;
+        const l = this.look;
+        const key = l?.img && this.scene.textures.exists(l.img) ? l.img : this.textureKey;
+        if (img.texture.key !== key) img.setTexture(key);
         img.setPosition(r.x, r.y)
             .setRotation(r.rotation)
-            .setDisplaySize(r.displayWidth, r.displayHeight)
+            .setDisplaySize(r.displayWidth * (l?.sx ?? 1), r.displayHeight * (l?.sy ?? 1))
             .setDepth(r.depth)
+            .setAlpha(l?.alpha ?? 1)
             .setVisible(this.alive && !this.hidden);
+        // flash: a tint toward the colour (the Preview panel and the exports blend it exactly)
+        if (l && l.flash > 0.001) img.setTintFill(lookColor(l.tint));
+        else img.clearTint();
+    }
+
+    protected onLook() {
+        this.syncImage();
     }
 
     /** change the image (the size stays as it is) */

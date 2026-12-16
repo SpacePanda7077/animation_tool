@@ -3,6 +3,7 @@
  * the pose while you keep editing in setup. Same maths as Bone.layout and Mesh's skinning.
  */
 import { bindToCurve, followCurve } from "../../export/runtime";
+import { isDefaultLook, lookColor, type Look } from "./look";
 import type { Obj } from "../../store/object-store";
 import { Bone } from "./objects/objetcs/Bone";
 import { Rect } from "./objects/objetcs/Rect";
@@ -20,6 +21,11 @@ export type PreviewPart =
           points: P[];
           uvs: { u: number; v: number }[];
           indices: number[];
+          /** the part's centre and angle (the stretch is around it) */
+          cx: number;
+          cy: number;
+          rot: number;
+          look?: Look | null;
       }
     | {
           kind: "sprite" | "rect";
@@ -30,6 +36,7 @@ export type PreviewPart =
           width: number;
           height: number;
           color: number;
+          look?: Look | null;
       };
 
 /** point in a bone's frame -> world */
@@ -89,6 +96,8 @@ export function skeleton(
 export function previewScene(
     objects: Obj[],
     pose: ((b: Bone) => PosedValues) | null,
+    /** the keyed look of a part (stretch / flash / opacity / picture swap), null = plain */
+    look?: (r: Rect) => Look | null,
 ) {
     const bones = objects.filter(
         (o): o is Bone => o instanceof Bone && o.alive,
@@ -126,6 +135,7 @@ export function previewScene(
                 width,
                 height,
                 color: r.rect.fillColor,
+                look: look?.(r),
             });
             continue;
         }
@@ -182,92 +192,162 @@ export function previewScene(
             points,
             uvs: r.vertices.map((v) => ({ u: v.u, v: v.v })),
             indices: r.indices,
+            cx: center.x,
+            cy: center.y,
+            rot,
+            look: look?.(r),
         });
     }
 
     return { parts, bones: [...posed.values()], posed };
 }
 
+type Img = CanvasImageSource & { width: number; height: number };
+
+/** a part's corners / points after its look's stretch */
+export function stretched(part: PreviewPart): P[] {
+    const l = part.look;
+    if (part.kind === "mesh") {
+        if (!l || (l.sx === 1 && l.sy === 1)) return part.points;
+        const c = Math.cos(part.rot);
+        const s = Math.sin(part.rot);
+        return part.points.map((p) => {
+            const dx = p.x - part.cx;
+            const dy = p.y - part.cy;
+            const lx = (dx * c + dy * s) * l.sx;
+            const ly = (-dx * s + dy * c) * l.sy;
+            return { x: part.cx + lx * c - ly * s, y: part.cy + lx * s + ly * c };
+        });
+    }
+    const c = Math.cos(part.rot);
+    const s = Math.sin(part.rot);
+    const hw = (part.width / 2) * (l?.sx ?? 1);
+    const hh = (part.height / 2) * (l?.sy ?? 1);
+    return [
+        [-hw, -hh],
+        [hw, -hh],
+        [hw, hh],
+        [-hw, hh],
+    ].map(([x, y]) => ({ x: part.x + x * c - y * s, y: part.y + x * s + y * c }));
+}
+
+/** draw one part, no look effects except stretch and the picture swap */
+function drawPart(
+    ctx: CanvasRenderingContext2D,
+    part: PreviewPart,
+    image: (key: string) => Img | null,
+    pixel: number,
+) {
+    const l = part.look;
+    if (part.kind !== "mesh") {
+        ctx.save();
+        ctx.translate(part.x, part.y);
+        ctx.rotate(part.rot);
+        ctx.scale(l?.sx ?? 1, l?.sy ?? 1);
+        const img =
+            part.kind === "sprite"
+                ? image(l?.img || part.texture) ?? image(part.texture)
+                : null;
+        if (img)
+            ctx.drawImage(img, -part.width / 2, -part.height / 2, part.width, part.height);
+        else if (part.kind === "rect") {
+            ctx.fillStyle = `#${part.color.toString(16).padStart(6, "0")}`;
+            ctx.fillRect(-part.width / 2, -part.height / 2, part.width, part.height);
+        }
+        ctx.restore();
+        return;
+    }
+
+    const img = image(l?.img || part.texture) ?? image(part.texture);
+    if (!img) return;
+    const pts = stretched(part);
+    for (let t = 0; t + 2 < part.indices.length; t += 3) {
+        const ids = [part.indices[t], part.indices[t + 1], part.indices[t + 2]];
+        const d = ids.map((i) => pts[i]);
+        const s = ids.map((i) => ({
+            x: part.uvs[i].u * img.width,
+            y: part.uvs[i].v * img.height,
+        }));
+        // the affine transform that carries the picture's triangle onto the posed one
+        const det =
+            (s[1].x - s[0].x) * (s[2].y - s[0].y) -
+            (s[2].x - s[0].x) * (s[1].y - s[0].y);
+        if (Math.abs(det) < 1e-9) continue;
+        const solve = (v0: number, v1: number, v2: number) => {
+            const a =
+                ((v1 - v0) * (s[2].y - s[0].y) - (v2 - v0) * (s[1].y - s[0].y)) / det;
+            const b =
+                ((v2 - v0) * (s[1].x - s[0].x) - (v1 - v0) * (s[2].x - s[0].x)) / det;
+            return [a, b, v0 - a * s[0].x - b * s[0].y];
+        };
+        const [a, c, e] = solve(d[0].x, d[1].x, d[2].x);
+        const [b, e2, f] = solve(d[0].y, d[1].y, d[2].y);
+
+        const mx = (d[0].x + d[1].x + d[2].x) / 3;
+        const my = (d[0].y + d[1].y + d[2].y) / 3;
+        ctx.save();
+        ctx.beginPath();
+        d.forEach((p, i) => {
+            const len = Math.hypot(p.x - mx, p.y - my) || 1;
+            const x = p.x + ((p.x - mx) / len) * pixel;
+            const y = p.y + ((p.y - my) / len) * pixel;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+        ctx.clip();
+        ctx.transform(a, b, c, e2, e, f);
+        ctx.drawImage(img, 0, 0);
+        ctx.restore();
+    }
+}
+
 /** draw the parts on a 2D canvas (the context is already in world coordinates) */
 export function drawPreview(
     ctx: CanvasRenderingContext2D,
     parts: PreviewPart[],
-    image: (key: string) => (CanvasImageSource & { width: number; height: number }) | null,
+    image: (key: string) => Img | null,
     /** world units per screen pixel: neighbouring triangles overlap by this much, so no seams show */
     pixel: number,
 ) {
     for (const part of parts) {
-        if (part.kind !== "mesh") {
-            ctx.save();
-            ctx.translate(part.x, part.y);
-            ctx.rotate(part.rot);
-            const img = part.kind === "sprite" ? image(part.texture) : null;
-            if (img)
-                ctx.drawImage(
-                    img,
-                    -part.width / 2,
-                    -part.height / 2,
-                    part.width,
-                    part.height,
-                );
-            else if (part.kind === "rect") {
-                ctx.fillStyle = `#${part.color.toString(16).padStart(6, "0")}`;
-                ctx.fillRect(
-                    -part.width / 2,
-                    -part.height / 2,
-                    part.width,
-                    part.height,
-                );
-            }
-            ctx.restore();
+        const l = part.look;
+        const alpha = l ? l.alpha : 1;
+        const flash = l ? l.flash : 0;
+        if (alpha <= 0.001) continue;
+        if (isDefaultLook(l) || (alpha >= 0.999 && flash <= 0.001)) {
+            drawPart(ctx, part, image, pixel);
             continue;
         }
-
-        const img = image(part.texture);
-        if (!img) continue;
-        for (let t = 0; t + 2 < part.indices.length; t += 3) {
-            const ids = [part.indices[t], part.indices[t + 1], part.indices[t + 2]];
-            const d = ids.map((i) => part.points[i]);
-            const s = ids.map((i) => ({
-                x: part.uvs[i].u * img.width,
-                y: part.uvs[i].v * img.height,
-            }));
-            // the affine transform that carries the picture's triangle onto the posed one
-            const det =
-                (s[1].x - s[0].x) * (s[2].y - s[0].y) -
-                (s[2].x - s[0].x) * (s[1].y - s[0].y);
-            if (Math.abs(det) < 1e-9) continue;
-            const solve = (v0: number, v1: number, v2: number) => {
-                const a =
-                    ((v1 - v0) * (s[2].y - s[0].y) -
-                        (v2 - v0) * (s[1].y - s[0].y)) /
-                    det;
-                const b =
-                    ((v2 - v0) * (s[1].x - s[0].x) -
-                        (v1 - v0) * (s[2].x - s[0].x)) /
-                    det;
-                return [a, b, v0 - a * s[0].x - b * s[0].y];
-            };
-            const [a, c, e] = solve(d[0].x, d[1].x, d[2].x);
-            const [b, e2, f] = solve(d[0].y, d[1].y, d[2].y);
-
-            const mx = (d[0].x + d[1].x + d[2].x) / 3;
-            const my = (d[0].y + d[1].y + d[2].y) / 3;
-            ctx.save();
-            ctx.beginPath();
-            d.forEach((p, i) => {
-                const len = Math.hypot(p.x - mx, p.y - my) || 1;
-                const x = p.x + ((p.x - mx) / len) * pixel;
-                const y = p.y + ((p.y - my) / len) * pixel;
-                if (i === 0) ctx.moveTo(x, y);
-                else ctx.lineTo(x, y);
-            });
-            ctx.closePath();
-            ctx.clip();
-            ctx.transform(a, b, c, e2, e, f);
-            ctx.drawImage(img, 0, 0);
-            ctx.restore();
+        // opacity and flash act on the finished part (not on each triangle): draw it to its own canvas first
+        const pts = stretched(part);
+        const xs = pts.map((p) => p.x);
+        const ys = pts.map((p) => p.y);
+        const x0 = Math.min(...xs) - pixel;
+        const y0 = Math.min(...ys) - pixel;
+        const w = Math.max(1, Math.min(4096, Math.ceil((Math.max(...xs) + pixel - x0) / pixel)));
+        const h = Math.max(1, Math.min(4096, Math.ceil((Math.max(...ys) + pixel - y0) / pixel)));
+        const tmp = document.createElement("canvas");
+        tmp.width = w;
+        tmp.height = h;
+        const t = tmp.getContext("2d");
+        if (!t) {
+            drawPart(ctx, part, image, pixel);
+            continue;
         }
+        t.setTransform(1 / pixel, 0, 0, 1 / pixel, -x0 / pixel, -y0 / pixel);
+        drawPart(t, part, image, pixel);
+        if (flash > 0.001) {
+            t.setTransform(1, 0, 0, 1, 0, 0);
+            t.globalCompositeOperation = "source-atop";
+            t.globalAlpha = Math.min(1, flash);
+            t.fillStyle = `#${lookColor(l!.tint).toString(16).padStart(6, "0")}`;
+            t.fillRect(0, 0, w, h);
+        }
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, alpha);
+        ctx.drawImage(tmp, x0, y0, w * pixel, h * pixel);
+        ctx.restore();
     }
 }
 

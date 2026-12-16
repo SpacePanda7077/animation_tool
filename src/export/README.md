@@ -79,3 +79,24 @@ skinned meshes, emits `event` / `event:<name>` / `loop` / `complete`, runs the a
 trails), and offers `getPoint`, `getBone`, `attach(obj, point)`, `playEffect(name, ...)` and `setIK(name, worldX, worldY, weight)`.
 It needs these files next to it: `format.ts`, `binary.ts`, `runtime.ts`, `effects/effect.ts`, `effects/clip.ts`.
 `solve(data, animation, frame, ik?)` in `runtime.ts` takes IK targets (`{ [constraintName]: { x, y, weight? } }`, skeleton space).
+
+### Embedded images
+With **Embed images** ticked (default) the export file carries its pictures (`images`, PNG data URLs; in `.skel` raw PNG bytes
+at the end of the body, before the string table). The Phaser plugin turns them into textures itself, so you load one file and
+nothing else. A texture you already loaded under the same name is used instead. `Skeleton.ready` is true once they are decoded.
+
+## Smear frames and hit effects (part look)
+`animation.look` maps a part name to keys: `sx`, `sy` (stretch along the part's own x / y axes, around its centre),
+`alpha`, `flash` + `tint` (the picture blended toward a colour, only where it is opaque) and `image` (draw another picture,
+e.g. a hand-drawn smear, instead of the part's own). Numbers blend as `interp` says; `tint` and `image` hold until the next
+key. `solve()` returns the blended values as `part.look`; the Phaser plugin applies them (flash is a full tint fill in
+Phaser, so it switches on above a small amount instead of blending). In the editor: pose mode, select a part, "Look" panel
+in the inspector; each change keys the current frame, and the part gets a ✨ row on the timeline.
+
+## Size and mirroring of the whole character (sequences)
+An animation made from an NLA sequence can carry `animation.body`: keys `{ frame, time, scale, flip, interp }`.
+`scale` blends as `interp` says, `flip` (mirrored left-right) holds until the next key. `solve()` already applies it:
+everything is scaled around the root bone's pivot and mirrored when `flip` is true (bones' `rotation` is the mirrored
+direction, parts get a negative `width` and the negated `rotation`, mesh vertices are moved). `solvePoint()` follows it too.
+`pose.body` tells you what was applied. In binary files this needs SKEL version 3 (written only when an animation has it,
+so files without it stay readable by older readers).

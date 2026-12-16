@@ -1,12 +1,21 @@
 import { create } from "zustand";
 import type { Scene } from "phaser";
 import { Bone } from "./objects/objetcs/Bone";
+import { Rect } from "./objects/objetcs/Rect";
 import { IKConstraint } from "./ik";
 import { useEffectsStore } from "../../store/effects-store";
 import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore } from "../../store/object-store";
 import { history } from "./history";
+import { DEFAULT_LOOK, type Look } from "./look";
 import { useViewStore } from "../../store/view-store";
+import type { Evaluated, Kind } from "./nla";
+
+/** things that react to animations being renamed / deleted (the sequences keep their strips pointing at them) */
+export const animHooks: {
+    renamed: Array<(from: string, to: string) => void>;
+    deleted: Array<(name: string) => void>;
+} = { renamed: [], deleted: [] };
 
 /** is there a pose view to animate? pose mode, or the split view's pose side next to the setup editor */
 const animating = () =>
@@ -28,6 +37,9 @@ export type Key = {
      * range of motion instead of taking the shortest path.
      */
     direct?: boolean;
+    /** look tracks only (the track id is a rect / sprite / mesh id): see look.ts. x = sx, y = sy, px = alpha, py = flash */
+    tint?: string;
+    img?: string;
     /**
      * IK tracks only (the track id is the IK's id): x / y are the TARGET in world space and px / py the POLE.
      * Bone tracks never have them.
@@ -86,6 +98,9 @@ export type FxClip = {
     length: number;
 };
 
+/** a moment of the whole character's size / mirroring (only made by sequences, baked into the animation) */
+export type BodyKey = { frame: number; scale: number; flip: boolean };
+
 /** keys per bone id, always sorted by frame, at most one key per frame */
 export type Tracks = Record<string, Key[]>;
 
@@ -100,6 +115,8 @@ export type AnimData = {
     events: AnimEvent[];
     /** effect clips, sorted by frame */
     fx: FxClip[];
+    /** size / mirroring of the whole character per frame (made by baking a sequence; not edited on the timeline) */
+    body?: BodyKey[];
 };
 
 const DEFAULT_ANIM: AnimData = {
@@ -193,6 +210,7 @@ const copyAnimData = (d: AnimData): AnimData => ({
     tracks: copyTracks(d.tracks),
     events: (d.events ?? []).map((e) => ({ ...e })),
     fx: (d.fx ?? []).map((c) => ({ ...c })),
+    ...(d.body?.length ? { body: d.body.map((k) => ({ ...k })) } : {}),
 });
 
 const matchCase = (from: string, to: string) =>
@@ -256,6 +274,27 @@ export function lerpAngle(a: number, b: number, t: number): number {
     if (d > Math.PI) d -= TAU;
     else if (d < -Math.PI) d += TAU;
     return a + d * t;
+}
+
+/** the look of a part at frame `f` from its look track (the part's own look when there are no keys) */
+export function lookAt(keys: Key[] | undefined, f: number): Look {
+    if (!keys || !keys.length) return { ...DEFAULT_LOOK };
+    const s = sample(keys, f)!;
+    // the colour and the picture hold until the next key that changes them
+    let held = keys[0];
+    let next: Key | undefined;
+    for (const k of keys) if (k.frame <= f) held = k;
+    for (const k of keys) if (k.frame > f) { next = k; break; }
+    // a key without flash has no colour of its own: fade in toward the next key's colour
+    const fromNext = held.py !== undefined && held.py <= 0 && !!next && (next.py ?? 0) > 0;
+    return {
+        sx: s.x,
+        sy: s.y,
+        alpha: s.px ?? 1,
+        flash: s.py ?? 0,
+        tint: (fromNext ? next!.tint : held.tint) || DEFAULT_LOOK.tint,
+        img: held.img ?? "",
+    };
 }
 
 /** The pose of a track at frame `f` (holds the first / last key outside the range). Null if there are no keys. */
@@ -386,6 +425,10 @@ class Animation {
             tracks: copyTracks(st.tracks),
             events: st.events.map((e) => ({ ...e })),
             fx: st.fx.map((c) => ({ ...c })),
+            // not editable here, but it stays with the animation
+            ...(st.animations[st.currentName]?.body?.length
+                ? { body: st.animations[st.currentName].body!.map((k) => ({ ...k })) }
+                : {}),
         };
         useAnimationStore.setState({
             animations: { ...st.animations, [st.currentName]: data },
@@ -496,6 +539,7 @@ class Animation {
             animations: { ...rest, [name]: data },
             currentName: name,
         });
+        animHooks.renamed.forEach((f) => f(st.currentName, name));
         this.touch();
         return name;
     }
@@ -518,6 +562,7 @@ class Animation {
         if (target === st.currentName) {
             this.loadIntoWorking(nextName);
         }
+        animHooks.deleted.forEach((f) => f(target));
         this.touch();
         return true;
     }
@@ -555,6 +600,12 @@ class Animation {
             for (const o of useObjectsStore.getState().objects) {
                 if (o instanceof Bone && o.alive && !o.parent) o.layout();
             }
+            // parts: stretch, picture swap, opacity, flash (pose mode only: setup always shows the plain image)
+            for (const o of useObjectsStore.getState().objects) {
+                if (!(o instanceof Rect) || !o.alive) continue;
+                const keys = tracks[o.id];
+                o.setLook(keys?.length && Bone.mode === "pose" ? lookAt(keys, frame) : null);
+            }
             // IK handles follow their keys (the chain re-solves toward them); an IK without keys just sits on its chain
             if (Bone.mode === "pose") {
                 for (const c of IKConstraint.all) {
@@ -565,6 +616,55 @@ class Animation {
                 }
             }
         });
+    }
+
+    /** what a track id is: a bone (pose), an IK (target + pole) or a part (look) */
+    kindOf = (id: string): Kind => {
+        const o = this.builder?.registry.get(id);
+        if (o instanceof Bone) return o.alive ? "bone" : null;
+        if (o instanceof Rect) return o.alive ? "look" : null;
+        return IKConstraint.all.some((c) => c.id === id) ? "ik" : null;
+    };
+
+    /** Show a sequence's result (see nla.ts): every bone gets its pose (0 = setup pose when nothing animates it). */
+    applyResolved(ev: Evaluated) {
+        if (!this.builder || !animating()) return;
+        history.silent(() => {
+            const objs = useObjectsStore.getState().objects;
+            for (const o of objs) {
+                if (!(o instanceof Bone) || !o.alive) continue;
+                const p = ev.bones[o.id];
+                o.poseRel = p?.rot ?? 0;
+                o.poseX = p?.x ?? 0;
+                o.poseY = p?.y ?? 0;
+            }
+            for (const o of objs) if (o instanceof Bone && o.alive && !o.parent) o.layout();
+            for (const o of objs) {
+                if (!(o instanceof Rect) || !o.alive) continue;
+                o.setLook(Bone.mode === "pose" ? (ev.looks[o.id] ?? null) : null);
+            }
+            if (Bone.mode === "pose") {
+                for (const c of IKConstraint.all) {
+                    const p = ev.iks[c.id];
+                    if (p) c.setPlayback(p.x, p.y, p.px, p.py);
+                    else c.anchor();
+                }
+            }
+        });
+    }
+
+    /** Add a finished animation under a free name (used by "bake to animation"). Returns the name. */
+    addAnimation(name: string, data: AnimData): string {
+        this.saveCurrent();
+        history.checkpoint();
+        const st = useAnimationStore.getState();
+        let final = name.trim() || "sequence";
+        for (let i = 2; st.animations[final]; i++) final = `${name.trim() || "sequence"} ${i}`;
+        useAnimationStore.setState({
+            animations: { ...st.animations, [final]: copyAnimData(data) },
+        });
+        this.touch();
+        return final;
     }
 
     toggle() {
@@ -729,6 +829,45 @@ class Animation {
     }
 
     /** key one bone on any frame (double click in the timeline): keeps what the track already says there */
+    /** the look of a part on the current frame (its keys blended, or the plain one) */
+    lookOf(partId: string): Look {
+        const st = useAnimationStore.getState();
+        return lookAt(st.tracks[partId], Math.round(st.frame));
+    }
+
+    /** change the look of a part on the current frame: makes (or updates) a key there */
+    setLook(partId: string, patch: Partial<Look>) {
+        if (!animating() || !this.builder) return;
+        const st = useAnimationStore.getState();
+        const f = Math.min(st.end, Math.max(0, Math.round(st.frame)));
+        const tracks = copyTracks(st.tracks);
+        const old = tracks[partId] ?? [];
+        const now = { ...lookAt(old, f), ...patch };
+        const prev = old.find((k) => k.frame === f);
+        tracks[partId] = putKey(old, {
+            frame: f,
+            rot: 0,
+            x: now.sx,
+            y: now.sy,
+            px: now.alpha,
+            py: now.flash,
+            tint: now.tint,
+            img: now.img,
+            // a picture swap must not blend: hold it until the next key
+            interp: prev?.interp ?? (patch.img !== undefined ? "step" : "linear"),
+        });
+        this.commit(tracks, [keyId(partId, f)]);
+    }
+
+    /** drop every look key of a part */
+    clearLook(partId: string) {
+        const st = useAnimationStore.getState();
+        if (!st.tracks[partId]) return;
+        const tracks = copyTracks(st.tracks);
+        delete tracks[partId];
+        this.commit(tracks, []);
+    }
+
     insertKeyAt(boneId: string, frame: number) {
         if (!animating() || !this.builder) return;
         const st = useAnimationStore.getState();
@@ -1293,6 +1432,7 @@ class Animation {
             tracks: st.tracks,
             events: st.events,
             fx: st.fx,
+            body: st.animations[st.currentName]?.body,
         });
         return { currentName: st.currentName, animations };
     }

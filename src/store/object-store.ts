@@ -85,7 +85,10 @@ const applyMode = (objects: Obj[], mode: BoneMode) => {
         Bone.mode = "setup";
     }
     bones.filter((b) => !b.parent).forEach((b) => b.layout()); // re-layout every chain (+ rects follow in pose)
-    if (mode === "setup") rects.forEach((r) => r.exitPose());
+    if (mode === "setup") {
+        rects.forEach((r) => r.exitPose());
+        rects.forEach((r) => r.setLook(null));
+    }
     rects.forEach((r) => r.setLocked(mode === "pose"));
 };
 

@@ -9,6 +9,7 @@ import ImageExport from "./ImageExport";
 import { encodeBinary } from "../../export/binary";
 import { saveBlob } from "../../export/image-export";
 import type { ExportData } from "../../export/format";
+import { collectImages } from "../../export/images";
 
 /**
  * Export dialog: export all animations (or just the current one), with optional bake.
@@ -20,6 +21,7 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
     const animNames = Object.keys(animations);
     const [mode, setMode] = useState<"all" | "current">("all");
     const [bake, setBake] = useState(false);
+    const [embed, setEmbed] = useState(true);
     const [copied, setCopied] = useState(false);
     const [tab, setTab] = useState<"json" | "images">("json");
 
@@ -123,6 +125,25 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
 
                 <label
                     className="flex items-start gap-2 text-xs text-[#b5b0b0] cursor-pointer"
+                    title="Puts the pictures inside the file, so the Phaser plugin loads everything from one file"
+                >
+                    <input
+                        type="checkbox"
+                        checked={embed}
+                        onChange={(e) => setEmbed(e.target.checked)}
+                        className="mt-0.5"
+                    />
+                    <span>
+                        Embed images
+                        <span className="text-[#878080]">
+                            {" "}
+                            (the file carries its pictures; the Phaser plugin needs no separate image loading)
+                        </span>
+                    </span>
+                </label>
+
+                <label
+                    className="flex items-start gap-2 text-xs text-[#b5b0b0] cursor-pointer"
                     title="Writes a key on every frame, so your game only needs linear blending"
                 >
                     <input
@@ -171,7 +192,9 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
                         className="px-3 py-1 rounded bg-[#4c4747] hover:bg-[#5d5757] cursor-pointer"
                         title="Compact binary (.skel): smaller and faster to load. See export/BINARY.md"
                         onClick={() => {
-                            const bytes = encodeBinary(JSON.parse(json) as ExportData);
+                            const data = JSON.parse(json) as ExportData;
+                            if (embed) data.images = collectImages();
+                            const bytes = encodeBinary(data);
                             void saveBlob(
                                 new Blob([bytes as BlobPart], { type: "application/octet-stream" }),
                                 fileName.replace(/\.json$/, ".skel"),
@@ -182,7 +205,12 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
                     </button>
                     <button
                         className="px-3 py-1 rounded bg-[#ffd54f] text-black cursor-pointer hover:brightness-110"
-                        onClick={() => downloadText(json, fileName)}
+                        onClick={() => {
+                            if (!embed) return downloadText(json, fileName);
+                            const data = JSON.parse(json) as ExportData;
+                            data.images = collectImages();
+                            downloadText(JSON.stringify(data), fileName);
+                        }}
                     >
                         Download {fileName}
                     </button>
