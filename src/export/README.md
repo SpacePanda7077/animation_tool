@@ -8,6 +8,7 @@ The file always contains the **setup pose** + the keyframes, no matter which mod
 | `format.ts` | the file format, fully commented (copy into your game for the types) |
 | `runtime.ts` | dependency-free player: `solve()`, `frameAtTime()`, `sampleKeys()` (copy into your game) |
 | `export-animation.ts` | editor side: `buildExport()` reads the scene and writes the file |
+| `phaser/skeletor-phaser.ts` + `phaser/README.md` | the Phaser 4 runtime and its guide |
 
 ## Quick facts
 - Angles are **radians**, positions are pixels, key times are in **frames** (`time` = seconds is included too).
@@ -74,11 +75,21 @@ same object the JSON contains, so everything above works unchanged. Byte layout:
 
 ## Phaser plugin
 
-`phaser/skeletor-phaser.ts` plays either file in Phaser 4 (setup in its header comment). It draws sprites, rectangles and
-skinned meshes, emits `event` / `event:<name>` / `loop` / `complete`, runs the animation's effect clips (particles and
-trails), and offers `getPoint`, `getBone`, `attach(obj, point)`, `playEffect(name, ...)` and `setIK(name, worldX, worldY, weight)`.
+`phaser/skeletor-phaser.ts` plays either file in Phaser 4 (setup in its header comment, full guide in `phaser/README.md`). Import it once and you get
+`this.load.skeleton(key, url)` and `this.add.skeleton(x, y, key, "idle")` (or use the scene plugin, `this.skeletor.add(...)`).
+It draws sprites, rectangles and skinned meshes, emits `event` / `event:<n>` / `loop` / `complete`, runs the animation's effect clips
+(particles and trails), and offers:
+
+- playback: `play` (with `fade` crossfades), `blend`, `pause`, `setTimeScale`, `playLayer` (animations on some bones only, on top of the base)
+- `faceLeft` / `faceRight` / `flip` / `faceTowards`, `aimBone`, `setBoneRotation` (procedural control on top of the animation)
+- IK: `setIK`, poles, bend, weights, objects bound to targets, and `plantBone` (foot planting on uneven ground)
+- `setSkin`, `setPartImage`, `setLit`, `attachToBone`, `attach(obj, point)`, `getPoint`, `getBone`, `getBoneLocal`, `playEffect`
+
 It needs these files next to it: `format.ts`, `binary.ts`, `runtime.ts`, `effects/effect.ts`, `effects/clip.ts`.
-`solve(data, animation, frame, ik?)` in `runtime.ts` takes IK targets (`{ [constraintName]: { x, y, weight? } }`, skeleton space).
+
+`solve(data, animation, frame, ik?, control?)` in `runtime.ts` takes IK targets (`{ [constraintName]: { x, y, weight?, pole?, bend? } }`, skeleton space;
+`pole` is a point the joint bends towards, `bend` forces a side). The optional `control` (`PoseControl`) replaces the single-animation sampling with your own
+per-bone offsets (`delta`) and can change a bone's world rotation before IK (`rotate`); the Phaser plugin uses both for blending, layers and overrides.
 
 ### Embedded images
 With **Embed images** ticked (default) the export file carries its pictures (`images`, PNG data URLs; in `.skel` raw PNG bytes

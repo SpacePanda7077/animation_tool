@@ -8,6 +8,7 @@
  */
 import type {
     ExportAnimation,
+    ExportBone,
     ExportData,
     ExportEvent,
     ExportFxClip,
@@ -218,8 +219,41 @@ export type SolvedPose = {
     parts: SolvedPart[];
 };
 
-/** where to put an IK constraint's target (world pixels); `weight` 0..1 blends from the animation (default 1) */
-export type IKInput = { x: number; y: number; weight?: number };
+/**
+ * where to put an IK constraint's target (in the skeleton's own space); `weight` 0..1 blends from the animation (default 1).
+ * `pole` (a point in the same space) makes the joint (knee / elbow) bend towards that point; `bend` forces a side (1 / -1).
+ * With neither, the constraint's own bend from the file is used.
+ */
+export type IKInput = {
+    x: number;
+    y: number;
+    weight?: number;
+    pole?: { x: number; y: number };
+    bend?: 1 | -1;
+};
+
+/**
+ * Optional hooks that let a game drive the pose instead of one plain animation (the Phaser runtime uses them for
+ * crossfades, blends, animation layers and bone overrides). Without them solve() samples `animationName` as always.
+ */
+export type PoseControl = {
+    /**
+     * Fill `out` with bone `index`'s local offsets (rotation / x / y added to the setup pose). When set, it is used
+     * instead of sampling the animation's bone keys. (The animation still supplies look, body and mesh keys.)
+     */
+    delta?: (index: number, bone: ExportBone, out: PoseDelta) => void;
+    /**
+     * Called for every bone once its world position is known and before IK: `rotation` is the bone's world rotation
+     * with its animation applied, `parentRotation` its parent's world rotation. Return the world rotation to use.
+     */
+    rotate?: (
+        index: number,
+        rotation: number,
+        x: number,
+        y: number,
+        parentRotation: number,
+    ) => number;
+};
 
 /** two bones reaching for a point; the joint bends to `bend` (1 / -1, the side of the root -> target line). Same as the editor. */
 export function solve2Bone(
@@ -254,8 +288,9 @@ export function solve(
     animationName: string | null,
     frame: number,
     ik?: Record<string, IKInput>,
+    control?: PoseControl,
 ): SolvedPose {
-    const pose = solveBase(data, animationName, frame, ik);
+    const pose = solveBase(data, animationName, frame, ik, control);
     const keys = animationName ? data.animations[animationName]?.body : undefined;
     if (!keys?.length) return pose;
     const body = sampleBody(keys, frame);
@@ -293,6 +328,7 @@ function solveBase(
     animationName: string | null,
     frame: number,
     ik?: Record<string, IKInput>,
+    control?: PoseControl,
 ): SolvedPose {
     const anim = animationName ? data.animations[animationName] : undefined;
     const bones: Record<string, SolvedBone> = {};
@@ -303,12 +339,18 @@ function solveBase(
         for (const c of data.ik ?? [])
             if (ik[c.name] && (ik[c.name].weight ?? 1) > 0) ikA.set(c.boneA, c);
 
-    for (const b of data.bones) {
-        const d = sampleKeys(anim?.bones[b.name], frame) ?? {
-            rotation: 0,
-            x: 0,
-            y: 0,
-        };
+    for (let bi = 0; bi < data.bones.length; bi++) {
+        const b = data.bones[bi];
+        let d: PoseDelta;
+        if (control?.delta) {
+            d = { rotation: 0, x: 0, y: 0 };
+            control.delta(bi, b, d);
+        } else
+            d = sampleKeys(anim?.bones[b.name], frame) ?? {
+                rotation: 0,
+                x: 0,
+                y: 0,
+            };
         const lx = b.x + d.x;
         const ly = b.y + d.y;
         const lr = b.rotation + d.rotation;
@@ -323,15 +365,25 @@ function solveBase(
             y = p.y + lx * s + ly * c;
             rotation = p.rotation + lr;
         }
+        if (control?.rotate)
+            rotation = control.rotate(bi, rotation, x, y, p ? p.rotation : 0);
         const driven = ikA.get(b.name);
         if (driven) {
             const input = ik![driven.name];
             const w = Math.min(1, input.weight ?? 1);
             const lower = data.bones.find((q) => q.name === driven.boneB);
             if (lower) {
+                let side: 1 | -1 = input.bend ?? driven.bend;
+                if (input.pole)
+                    side =
+                        (input.x - x) * (input.pole.y - y) -
+                            (input.y - y) * (input.pole.x - x) >=
+                        0
+                            ? 1
+                            : -1;
                 const r = solve2Bone(
                     x, y, Math.hypot(lower.x, lower.y) || b.length, lower.length,
-                    input.x, input.y, driven.bend,
+                    input.x, input.y, side,
                 );
                 if (r) {
                     rotation = lerpAngle(rotation, r.angleA, w);
