@@ -158,7 +158,35 @@ type AnimStore = AnimData & {
     notice: string;
 };
 
-export type FlipMode = "swap" | "mirror";
+export type FlipMode = "auto" | "swap" | "mirror";
+
+const wrapPi = (a: number) => {
+    const t = Math.PI * 2;
+    a = ((a % t) + t) % t;
+    return a > Math.PI ? a - t : a;
+};
+/** setup (not posed) world angle of a bone */
+const setupAngle = (b: Bone): number => b.rel + (b.parent ? setupAngle(b.parent) : 0);
+
+/**
+ * Auto mode: should values copied from `src` be mirrored onto `dst`? Looks at how the two bones sit in the setup:
+ * pointing in mirrored directions (arms out to the sides) or on opposite sides of the symmetry line = a front view,
+ * so mirror; pointing the same way on top of each other (side view, walk cycle) = do the same motion.
+ */
+function looksMirrored(src: Bone, dst: Bone): boolean {
+    const a = setupAngle(src);
+    const b = setupAngle(dst);
+    const same = Math.abs(wrapPi(b - a)) < 0.3;
+    const mirror = Math.abs(wrapPi(b + a - Math.PI)) < 0.3;
+    if (mirror !== same) return mirror;
+    // vertical bones fit both: decide by which side of the symmetry line they stand on
+    let root: Bone = src;
+    while (root.parent) root = root.parent;
+    const axis = Bone.symmetryAxis ?? root.baseX;
+    const dx = src.pivot.x - axis;
+    const dy = dst.pivot.x - axis;
+    return Math.abs(dx) > 3 && Math.abs(dy) > 3 && dx * dy < 0;
+}
 type ClipKey = {
     boneId: string;
     name: string;
@@ -187,7 +215,7 @@ export const useAnimationStore = create<AnimStore>(() => ({
     currentName: "idle",
     animations: { idle: { ...DEFAULT_ANIM, tracks: {}, events: [], fx: [] } },
     clip: null,
-    flipMode: "swap",
+    flipMode: "auto",
     notice: "",
 }));
 
@@ -1069,6 +1097,28 @@ class Animation {
                 interp: "linear",
             });
         }
+        // the IK constraints too (their target and pole are what really place the limbs): all of them, or the ones
+        // whose chain contains a selected bone
+        for (const ik of IKConstraint.all) {
+            if (
+                Bone.selection.size &&
+                !Bone.selection.has(ik.boneA) &&
+                !Bone.selection.has(ik.boneB)
+            )
+                continue;
+            out.push({
+                boneId: ik.id,
+                name: ik.name,
+                df: 0,
+                rot: 0,
+                x: ik.targetX,
+                y: ik.targetY,
+                px: ik.poleX,
+                py: ik.poleY,
+                interp: "linear",
+                ik: true,
+            });
+        }
         if (!out.length) return false;
         useAnimationStore.setState({ clip: { keys: out, span: 0 } });
         return true;
@@ -1108,17 +1158,43 @@ class Animation {
         let end = st.end;
         let moved = 0;
         const unpaired: string[] = [];
+        const drivenBy: string[] = [];
+        // Auto: mirror the whole paste (the bones on the centre line too) when the pairs are set up as mirror images
+        let autoMirror = false;
+        if (flip && st.flipMode === "auto") {
+            let pairs = 0;
+            let mirrored = 0;
+            for (const c of clip.keys) {
+                if (c.ik) continue;
+                const src = this.builder.registry.get(c.boneId);
+                const dst = this.counterpart(c.boneId, c.name);
+                if (!(src instanceof Bone) || !dst || dst === src) continue;
+                pairs++;
+                if (looksMirrored(src, dst)) mirrored++;
+            }
+            autoMirror = pairs > 0 && mirrored * 2 >= pairs;
+        }
         for (const c of clip.keys) {
             if (c.ik) {
                 const other = flip ? flipName(c.name) : null;
-                const ik =
+                const srcIk = IKConstraint.all.find((q) => q.id === c.boneId);
+                // the opposite IK: by name ("Leg IK L" -> "Leg IK R"), else the IK on the opposite-side bones
+                let ik: IKConstraint | undefined =
                     (other && IKConstraint.all.find((q) => q.name === other)) ||
-                    IKConstraint.all.find((q) => q.id === c.boneId);
+                    undefined;
+                if (!ik && flip && srcIk) {
+                    const a = this.counterpart(srcIk.boneA.id, srcIk.boneA.name);
+                    if (a && a !== srcIk.boneA)
+                        ik = IKConstraint.all.find((q) => q.boneA === a);
+                }
+                ik ??= srcIk;
                 if (!ik) continue;
+                if (flip && ik === srcIk && !unpaired.includes(c.name))
+                    unpaired.push(c.name);
                 const frame = at + c.df;
                 end = Math.max(end, frame);
                 let { x, y, px, py } = c;
-                if (flip && st.flipMode === "mirror") {
+                if (flip && (st.flipMode === "mirror" || autoMirror)) {
                     // the target and the pole are world points: mirror them across the symmetry line
                     let root: Bone = ik.boneA;
                     while (root.parent) root = root.parent;
@@ -1146,6 +1222,13 @@ class Animation {
                   : null;
             if (!target) continue;
             if (flip) {
+                const driver = IKConstraint.all.find(
+                    (q) =>
+                        (q.boneA === target || q.boneB === target) &&
+                        (tracks[q.id]?.length ?? 0) > 0,
+                );
+                if (driver && !drivenBy.includes(driver.name))
+                    drivenBy.push(driver.name);
                 if (target.id !== c.boneId) moved++;
                 else if (!unpaired.includes(c.name)) unpaired.push(c.name);
             }
@@ -1156,7 +1239,10 @@ class Animation {
                 flip &&
                 reg instanceof Bone &&
                 reg.mirror === target.id;
-            if (flip && (linked || st.flipMode === "mirror")) {
+            const mirrorIt =
+                flip &&
+                (linked || st.flipMode === "mirror" || autoMirror);
+            if (mirrorIt) {
                 rot = -rot;
                 if (target.parent) y = -y;
                 else x = -x;
@@ -1175,12 +1261,16 @@ class Animation {
         }
         if (!ids.length) return;
         if (flip) {
+            const ikNote = drivenBy.length
+                ? `Flip paste: ${drivenBy.join(", ")} has IK keys, and IK overrides the bones. Select the IK keys too when copying (or delete that IK's keys).`
+                : "";
             const msg =
-                moved === 0
+                ikNote ||
+                (moved === 0
                     ? `Flip paste: no opposite-side bones found. Name bones with L/R or Left/Right (e.g. "Arm L" / "Arm R").`
                     : unpaired.length
                       ? `Flip paste: ${unpaired.join(", ")} has no opposite bone, pasted onto itself.`
-                      : "";
+                      : "");
             useAnimationStore.setState({ notice: msg });
             if (msg)
                 setTimeout(

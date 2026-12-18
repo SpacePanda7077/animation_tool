@@ -1,0 +1,79 @@
+From a09efb7a4d0be5ac277d049a15292508eb66d9d9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 21:25:51 +0100
+Subject: [PATCH] Flip paste: find the opposite IK by its bones, warn when
+ keyed IK overrides pasted bones
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/game/game-components/animation.ts | 30 +++++++++++++++++++++++----
+ 1 file changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 984304d..27206b8 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -1136,13 +1136,24 @@ class Animation {
+         let end = st.end;
+         let moved = 0;
+         const unpaired: string[] = [];
++        const drivenBy: string[] = [];
+         for (const c of clip.keys) {
+             if (c.ik) {
+                 const other = flip ? flipName(c.name) : null;
+-                const ik =
++                const srcIk = IKConstraint.all.find((q) => q.id === c.boneId);
++                // the opposite IK: by name ("Leg IK L" -> "Leg IK R"), else the IK on the opposite-side bones
++                let ik: IKConstraint | undefined =
+                     (other && IKConstraint.all.find((q) => q.name === other)) ||
+-                    IKConstraint.all.find((q) => q.id === c.boneId);
++                    undefined;
++                if (!ik && flip && srcIk) {
++                    const a = this.counterpart(srcIk.boneA.id, srcIk.boneA.name);
++                    if (a && a !== srcIk.boneA)
++                        ik = IKConstraint.all.find((q) => q.boneA === a);
++                }
++                ik ??= srcIk;
+                 if (!ik) continue;
++                if (flip && ik === srcIk && !unpaired.includes(c.name))
++                    unpaired.push(c.name);
+                 const frame = at + c.df;
+                 end = Math.max(end, frame);
+                 let { x, y, px, py } = c;
+@@ -1183,6 +1194,13 @@ class Animation {
+                   : null;
+             if (!target) continue;
+             if (flip) {
++                const driver = IKConstraint.all.find(
++                    (q) =>
++                        (q.boneA === target || q.boneB === target) &&
++                        (tracks[q.id]?.length ?? 0) > 0,
++                );
++                if (driver && !drivenBy.includes(driver.name))
++                    drivenBy.push(driver.name);
+                 if (target.id !== c.boneId) moved++;
+                 else if (!unpaired.includes(c.name)) unpaired.push(c.name);
+             }
+@@ -1220,12 +1238,16 @@ class Animation {
+         }
+         if (!ids.length) return;
+         if (flip) {
++            const ikNote = drivenBy.length
++                ? `Flip paste: ${drivenBy.join(", ")} has IK keys, and IK overrides the bones. Select the IK keys too when copying (or delete that IK's keys).`
++                : "";
+             const msg =
+-                moved === 0
++                ikNote ||
++                (moved === 0
+                     ? `Flip paste: no opposite-side bones found. Name bones with L/R or Left/Right (e.g. "Arm L" / "Arm R").`
+                     : unpaired.length
+                       ? `Flip paste: ${unpaired.join(", ")} has no opposite bone, pasted onto itself.`
+-                      : "";
++                      : "");
+             useAnimationStore.setState({ notice: msg });
+             if (msg)
+                 setTimeout(
+-- 
+2.43.0
+

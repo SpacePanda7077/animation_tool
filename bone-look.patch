@@ -1,0 +1,174 @@
+From b5e4dfc25520b1771e95943eb7c4cbbabc3cd906 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 22:01:58 +0100
+Subject: [PATCH] Bones: octahedral shape, per-bone colour, automatic
+ L/R/centre colours
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/components/tab/Inspector.tsx              | 25 ++++++
+ .../game-components/objects/objetcs/Bone.ts   | 83 +++++++++++++++++--
+ 2 files changed, 103 insertions(+), 5 deletions(-)
+
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index ea17eec..979d846 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -1060,6 +1060,31 @@ function Properties() {
+                     onCommit={(v) => b.setName(v)}
+                 />
+ 
++                <Group label="Colour">
++                    <div className="flex items-center gap-2 text-xs text-[#c9c4c4]">
++                        <input
++                            type="color"
++                            key={b.id + String(b.color)}
++                            defaultValue={
++                                "#" + b.displayColor.toString(16).padStart(6, "0")
++                            }
++                            onChange={(e) =>
++                                b.setColor(parseInt(e.target.value.slice(1), 16))
++                            }
++                            className="w-8 h-6 bg-transparent border border-[#5a5555] rounded"
++                        />
++                        <button
++                            className="px-2 py-0.5 rounded bg-[#1f1d1d] border border-[#5a5555] disabled:opacity-40"
++                            disabled={b.color === null}
++                            onClick={() => b.setColor(null)}
++                            title="Back to the automatic colour (L blue, R red, centre green)"
++                        >
++                            Auto
++                        </button>
++                        <span>{b.color === null ? (b.side ? `auto (${b.side})` : "auto (centre)") : "custom"}</span>
++                    </div>
++                </Group>
++
+                 <Group label="Pivot (world)">
+                     <NumberField
+                         label="X"
+diff --git a/src/game/game-components/objects/objetcs/Bone.ts b/src/game/game-components/objects/objetcs/Bone.ts
+index 40a0706..34fd573 100644
+--- a/src/game/game-components/objects/objetcs/Bone.ts
++++ b/src/game/game-components/objects/objetcs/Bone.ts
+@@ -35,6 +35,8 @@ export type BoneState = {
+     poseY: number;
+     /** older projects don't have it */
+     points?: BonePoint[];
++    /** own colour (0xrrggbb), null / missing = by side */
++    color?: number | null;
+     /** the bone this one was mirrored from / to (Symmetrize); older projects don't have it */
+     mirror?: string | null;
+ };
+@@ -176,6 +178,36 @@ export class Bone {
+     /** id of the opposite-side partner made by Symmetrize (flip paste uses it before looking at names) */
+     mirror: string | null = null;
+ 
++    /** own colour (0xrrggbb); null = automatic: by side (L blue, R red, centre green) */
++    color: number | null = null;
++    /** colour bones by side when they have no colour of their own */
++    static sideColors = true;
++    static readonly COLOR_LEFT = 0x4aa3ff;
++    static readonly COLOR_RIGHT = 0xff5a5a;
++    static readonly COLOR_CENTER = 0x6fd36f;
++
++    /** "L" / "R" from the name ("Arm L", "hand.R", "LeftLeg", "right_leg"), null for centre bones */
++    get side(): "L" | "R" | null {
++        const n = this.name;
++        const m = /(^|[\s_.\-])(left|right|l|r)(?=$|[\s_.\-])/i.exec(n) ?? /(Left|Right)(?=[A-Z0-9]|$)/.exec(n);
++        if (!m) return null;
++        return m[m.length === 3 ? 2 : 1].toLowerCase().startsWith("l") ? "L" : "R";
++    }
++
++    /** the colour the bone is drawn with (its own, else by side, else neutral white) */
++    get displayColor(): number {
++        if (this.color !== null) return this.color;
++        if (!Bone.sideColors) return 0xffffff;
++        const s = this.side;
++        return s === "L" ? Bone.COLOR_LEFT : s === "R" ? Bone.COLOR_RIGHT : Bone.COLOR_CENTER;
++    }
++
++    setColor(c: number | null) {
++        this.color = c;
++        this.drawBone();
++        Bone.onChange?.(this);
++    }
++
+     constructor(
+         scene: Scene,
+         x = 0,
+@@ -558,6 +590,7 @@ export class Bone {
+             poseY: this.poseY,
+             points: this.points.map((p) => ({ ...p })),
+             mirror: this.mirror,
++            color: this.color,
+         };
+     }
+ 
+@@ -577,6 +610,7 @@ export class Bone {
+         this.poseY = s.poseY;
+         this.points = (s.points ?? []).map((p) => ({ ...p }));
+         this.mirror = s.mirror ?? null;
++        this.color = s.color ?? null;
+         this.parent = s.parent ? (get(s.parent) ?? null) : null;
+         this.children = s.children
+             .map(get)
+@@ -1008,11 +1042,50 @@ export class Bone {
+             this.graphics.strokePath();
+         }
+ 
+-        this.graphics.lineStyle(5 * Bone.ui, color);
+-        this.graphics.beginPath();
+-        this.graphics.moveTo(this.pivot.x, this.pivot.y);
+-        this.graphics.lineTo(this.poll.x, this.poll.y);
+-        this.graphics.strokePath();
++        // Blender-style octahedral bone: a thin diamond, widest a little way out from the pivot
++        {
++            const px = this.pivot.x;
++            const py = this.pivot.y;
++            const dx = this.poll.x - px;
++            const dy = this.poll.y - py;
++            const len = Math.hypot(dx, dy) || 1;
++            const ux = dx / len;
++            const uy = dy / len;
++            const w = Math.max(3 * Bone.ui, Math.min(len * 0.12, 13 * Bone.ui));
++            const t = 0.15;
++            const mx = px + dx * t;
++            const my = py + dy * t;
++            const ax = mx - uy * w;
++            const ay = my + ux * w;
++            const bx = mx + uy * w;
++            const by = my - ux * w;
++            const fill = this.displayColor;
++            this.graphics.fillStyle(fill, this.isSelected ? 0.85 : 0.6);
++            this.graphics.fillPoints(
++                [
++                    { x: px, y: py },
++                    { x: ax, y: ay },
++                    { x: this.poll.x, y: this.poll.y },
++                    { x: bx, y: by },
++                ] as never,
++                true,
++            );
++            this.graphics.lineStyle(
++                (this.isSelected ? 2 : 1.2) * Bone.ui,
++                this.isActive || this.isSelected ? color : 0x101010,
++                this.isSelected ? 1 : 0.9,
++            );
++            this.graphics.beginPath();
++            this.graphics.moveTo(px, py);
++            this.graphics.lineTo(ax, ay);
++            this.graphics.lineTo(this.poll.x, this.poll.y);
++            this.graphics.lineTo(bx, by);
++            this.graphics.closePath();
++            this.graphics.strokePath();
++            // the spine of the bone
++            this.graphics.lineStyle(1 * Bone.ui, 0x000000, 0.35);
++            this.graphics.lineBetween(px, py, this.poll.x, this.poll.y);
++        }
+ 
+         // attachment points: a small ring with a dot
+         this.points.forEach((p, i) => {
+-- 
+2.43.0
+

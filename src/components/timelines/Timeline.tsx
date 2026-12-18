@@ -609,7 +609,7 @@ export default function Timeline() {
                         ⇋ Flip paste
                     </Btn>
                     <select
-                        title="Swap: the other side does the same motion (run / walk cycles). Mirror: the other side does the mirror image (front view)"
+                        title="Auto: mirrors when the two bones are set up as mirror images (arms out to the sides), else does the same motion. Swap: the other side does the same motion (run / walk cycles). Mirror: the other side does the mirror image (front view)"
                         value={flipMode}
                         onChange={(e) =>
                             animation.setFlipMode(e.target.value as FlipMode)
@@ -617,6 +617,7 @@ export default function Timeline() {
                         onKeyDown={(e) => e.stopPropagation()}
                         className="bg-[#1f1d1d] text-white text-xs rounded px-1 py-1 border border-[#5a5555]"
                     >
+                        <option value="auto">Auto</option>
                         <option value="swap">Swap</option>
                         <option value="mirror">Mirror</option>
                     </select>

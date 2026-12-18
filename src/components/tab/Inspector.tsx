@@ -1060,6 +1060,31 @@ function Properties() {
                     onCommit={(v) => b.setName(v)}
                 />
 
+                <Group label="Colour">
+                    <div className="flex items-center gap-2 text-xs text-[#c9c4c4]">
+                        <input
+                            type="color"
+                            key={b.id + String(b.color)}
+                            defaultValue={
+                                "#" + b.displayColor.toString(16).padStart(6, "0")
+                            }
+                            onChange={(e) =>
+                                b.setColor(parseInt(e.target.value.slice(1), 16))
+                            }
+                            className="w-8 h-6 bg-transparent border border-[#5a5555] rounded"
+                        />
+                        <button
+                            className="px-2 py-0.5 rounded bg-[#1f1d1d] border border-[#5a5555] disabled:opacity-40"
+                            disabled={b.color === null}
+                            onClick={() => b.setColor(null)}
+                            title="Back to the automatic colour (L blue, R red, centre green)"
+                        >
+                            Auto
+                        </button>
+                        <span>{b.color === null ? (b.side ? `auto (${b.side})` : "auto (centre)") : "custom"}</span>
+                    </div>
+                </Group>
+
                 <Group label="Pivot (world)">
                     <NumberField
                         label="X"
