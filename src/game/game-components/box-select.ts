@@ -48,7 +48,7 @@ export class BoxSelect {
 
     private onDown(p: Input.Pointer, over: GameObjects.GameObject[]) {
         if (((p.event as MouseEvent).button ?? 0) !== 0) return;
-        if (BoxSelect.suspended) return;
+        if (BoxSelect.suspended || Bone.modal) return;
         // pressing on a bone, rect, handle... is not a box
         if (over.length > 0) return;
         const shift = (p.event as MouseEvent).shiftKey;

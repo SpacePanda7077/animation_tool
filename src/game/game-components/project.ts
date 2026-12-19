@@ -5,7 +5,14 @@ import { Sprite, type SpriteState } from "./objects/objetcs/Sprite";
 import { Mesh, type MeshState } from "./objects/objetcs/Mesh";
 import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore, type Obj } from "../../store/object-store";
-import { animation, type AnimSnapshot } from "./animation";
+import {
+    animation,
+    copyTracks,
+    useAnimationStore,
+    type AnimData,
+    type AnimSnapshot,
+    type Tracks,
+} from "./animation";
 import { IKConstraint, addIKFromSelection, type IKState } from "./ik";
 import { useEffectsStore } from "../../store/effects-store";
 import type { EffectDef } from "../../effects/effect";
@@ -400,6 +407,9 @@ export async function applyProject(
             useObjectsStore.getState().setMode("setup");
         }
 
+        // projects from before the target / pole were bones: their markers are made now, and the old IK keys
+        // (world positions) become ordinary bone keys on them
+        const legacy: { c: IKConstraint; ik: IKState }[] = [];
         for (const ik of doc.ik || []) {
             const a = bone(ik.boneAId);
             const b = bone(ik.boneBId);
@@ -409,26 +419,73 @@ export async function applyProject(
                 );
                 continue;
             }
+            const t = ik.targetBoneId ? bone(ik.targetBoneId) : undefined;
+            const p = ik.poleBoneId ? bone(ik.poleBoneId) : undefined;
             Bone.setSelection([a, b]);
-            const c = addIKFromSelection(scene);
+            const c = addIKFromSelection(scene, t && p ? { target: t, pole: p } : undefined);
             if (!c) {
                 warnings.push(`Could not restore IK “${ik.name}”.`);
                 continue;
             }
             c.adoptId(ik.id);
             c.name = ik.name;
-            c.targetX = ik.targetX;
-            c.targetY = ik.targetY;
-            c.poleX = ik.poleX;
-            c.poleY = ik.poleY;
             c.enabled = ik.enabled;
-            c.poleParented = !!ik.poleParented;
-            c.poleOffX = ik.poleOffX ?? ik.poleX - ik.targetX;
-            c.poleOffY = ik.poleOffY ?? ik.poleY - ik.targetY;
-            c.targetHidden = !!ik.targetHidden;
-            c.poleHidden = !!ik.poleHidden;
+            c.autoBase = ik.autoBase ?? true;
+            if (!(t && p)) {
+                legacy.push({ c, ik });
+                c.targetBone.name = `${ik.name} target`;
+                c.poleBone.name = `${ik.name} pole`;
+                if (ik.targetHidden) c.targetBone.setVisible(false);
+                if (ik.poleHidden) c.poleBone.setVisible(false);
+                if (doc.mode === "pose") {
+                    c.targetBone.poseX = ik.targetX - c.targetBone.baseX;
+                    c.targetBone.poseY = ik.targetY - c.targetBone.baseY;
+                    c.poleBone.poseX = ik.poleX - c.poleBone.baseX;
+                    c.poleBone.poseY = ik.poleY - c.poleBone.baseY;
+                    c.targetBone.layout();
+                    c.poleBone.layout();
+                }
+            }
             if (doc.mode === "pose") c.solve();
             c.draw();
+        }
+        if (legacy.length) {
+            const convert = (tracks: Tracks) => {
+                for (const { c, ik } of legacy) {
+                    const keys = tracks[ik.id];
+                    if (!keys) continue;
+                    const tb = c.targetBone;
+                    const pb = c.poleBone;
+                    tracks[tb.id] = keys.map((k) => ({
+                        frame: k.frame,
+                        rot: 0,
+                        x: k.x - tb.baseX,
+                        y: k.y - tb.baseY,
+                        interp: k.interp,
+                    }));
+                    tracks[pb.id] = keys.map((k) => ({
+                        frame: k.frame,
+                        rot: 0,
+                        x: (k.px ?? ik.poleX) - pb.baseX,
+                        y: (k.py ?? ik.poleY) - pb.baseY,
+                        interp: k.interp,
+                    }));
+                    delete tracks[ik.id];
+                }
+            };
+            const st = useAnimationStore.getState();
+            const tracks = copyTracks(st.tracks);
+            convert(tracks);
+            const animations: Record<string, AnimData> = {};
+            for (const [name, d] of Object.entries(st.animations)) {
+                const t = copyTracks(d.tracks);
+                convert(t);
+                animations[name] = { ...d, tracks: t };
+            }
+            useAnimationStore.setState({ tracks, animations });
+            warnings.push(
+                "This project is from before IK targets and poles were bones: they were converted (look for the green and purple markers in the bone list).",
+            );
         }
         Bone.setSelection([]);
         useEffectsStore.getState().load(doc.effects);

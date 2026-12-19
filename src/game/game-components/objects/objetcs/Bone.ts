@@ -37,6 +37,9 @@ export type BoneState = {
     points?: BonePoint[];
     /** own colour (0xrrggbb), null / missing = by side */
     color?: number | null;
+    /** an IK target / pole bone: which one, and the id of the IK it belongs to */
+    ikRole?: "target" | "pole" | null;
+    ikOwner?: string | null;
     /** the bone this one was mirrored from / to (Symmetrize); older projects don't have it */
     mirror?: string | null;
 };
@@ -178,6 +181,10 @@ export class Bone {
     /** id of the opposite-side partner made by Symmetrize (flip paste uses it before looking at names) */
     mirror: string | null = null;
 
+    /** set on the target / pole bones that belong to an IK constraint (they are not exported as bones) */
+    ikRole: "target" | "pole" | null = null;
+    ikOwner: string | null = null;
+
     /** own colour (0xrrggbb); null = automatic: by side (L blue, R red, centre green) */
     color: number | null = null;
     /** colour bones by side when they have no colour of their own */
@@ -249,7 +256,7 @@ export class Bone {
         this.pivot.on(
             "drag",
             (p: Input.Pointer, rawX: number, rawY: number) => {
-                if (!this.isSelected || !this.canMovePivot) return;
+                if (Bone.modal || !this.isSelected || !this.canMovePivot) return;
                 // IK-driven bones cannot be moved manually in pose mode
                 if (this.posing && IKConstraint.isLocked(this)) return;
                 const { x, y } = Bone.snapPoint(rawX, rawY, p);
@@ -266,7 +273,7 @@ export class Bone {
 
         // dragging the pole controls the angle, and the length too (setup mode only)
         this.poll.on("drag", (p: Input.Pointer) => {
-            if (!this.isSelected) return;
+            if (Bone.modal || !this.isSelected || this.ikRole) return;
             // IK-driven bones cannot be rotated manually in pose mode
             if (this.posing && IKConstraint.isLocked(this)) return;
             const t = Bone.snapPoint(p.worldX, p.worldY, p);
@@ -376,6 +383,11 @@ export class Bone {
         scene.input.keyboard?.on("keydown", (e: KeyboardEvent) => {
             const ctrl = e.ctrlKey || e.metaKey;
             const key = e.key.toLowerCase();
+            if (Bone.modal) {
+                if (key === "escape") Bone.modalCancel();
+                else if (key === "enter") Bone.modalConfirm();
+                return;
+            }
             if (ctrl && key === "k") {
                 e.preventDefault();
                 Bone.parentSelectedToActive();
@@ -387,14 +399,27 @@ export class Bone {
             }
         });
 
-        scene.input.on("pointermove", (p: Input.Pointer) => Bone.dragBody(p));
-        scene.input.on("pointerup", () => Bone.releaseBody());
+        scene.input.on("pointermove", (p: Input.Pointer) => {
+            if (Bone.modal) Bone.modalAim(p);
+            else Bone.dragBody(p);
+        });
+        scene.input.on("pointerup", (p: Input.Pointer) => {
+            // the left click that ends an extrude (confirmed on release so the click never starts a box select)
+            if (Bone.modal && ((p.event as MouseEvent).button ?? 0) === 0)
+                Bone.modalConfirm();
+            Bone.releaseBody();
+        });
         scene.input.on("pointerupoutside", () => Bone.releaseBody());
 
         // clicking anything that isn't part of a bone deselects (unless Shift is held)
         scene.input.on(
             "pointerdown",
             (p: Input.Pointer, over: GameObjects.GameObject[]) => {
+                if (Bone.modal) {
+                    if (((p.event as MouseEvent).button ?? 0) === 2)
+                        Bone.modalCancel();
+                    return;
+                }
                 if (Bone.selectionLocked) return;
                 if ((p.event as MouseEvent).shiftKey) return;
                 if (!over.some((o) => o.getData("bone"))) Bone.setSelection([]);
@@ -406,6 +431,11 @@ export class Bone {
 
     /** Press on a bone's body. Shift toggles it in the selection; otherwise a drag moves every selected bone. */
     private static pressBody(bone: Bone, p: Input.Pointer) {
+        if (Bone.modal) return;
+        if (Bone.pickHandler && ((p.event as MouseEvent).button ?? 0) === 0) {
+            Bone.pickHandler(bone);
+            return;
+        }
         const ev = p.event as MouseEvent;
         if ((ev.button ?? 0) !== 0 || ev.shiftKey) {
             Bone.click(bone, ev.shiftKey);
@@ -591,6 +621,8 @@ export class Bone {
             points: this.points.map((p) => ({ ...p })),
             mirror: this.mirror,
             color: this.color,
+            ikRole: this.ikRole,
+            ikOwner: this.ikOwner,
         };
     }
 
@@ -611,6 +643,8 @@ export class Bone {
         this.points = (s.points ?? []).map((p) => ({ ...p }));
         this.mirror = s.mirror ?? null;
         this.color = s.color ?? null;
+        this.ikRole = s.ikRole ?? null;
+        this.ikOwner = s.ikOwner ?? null;
         this.parent = s.parent ? (get(s.parent) ?? null) : null;
         this.children = s.children
             .map(get)
@@ -866,6 +900,7 @@ export class Bone {
         } else if (!p) {
             this.baseX = wx;
             this.baseY = wy;
+            if (this.ikRole) IKConstraint.userMoved(this);
         } else if (!this.connected) {
             const pa = p.angle;
             const dx = wx - p.pivot.x;
@@ -893,11 +928,59 @@ export class Bone {
         return child;
     }
 
-    /** E: extrude from every selected bone; the new bones become the selection. */
+    /**
+     * E: extrude from every selected bone, like Blender: the new bones' tips follow the mouse until you left click
+     * (keep), or press Esc / right click (cancel, the new bones are removed again).
+     */
+    static modal: { kids: Bone[]; parents: Bone[] } | null = null;
+    /** while set, a click on a bone goes here instead of selecting it (picking an IK target / pole) */
+    static pickHandler: ((b: Bone) => void) | null = null;
+    /** removes a bone completely (set by the object builder; used when an extrude is cancelled) */
+    static onDiscard: ((b: Bone) => void) | null = null;
+
     static extrudeSelected() {
-        if (Bone.mode !== "setup") return;
-        const kids = [...Bone.selection].map((b) => b.createChild());
-        if (kids.length) Bone.setSelection(kids);
+        if (Bone.mode !== "setup" || Bone.modal) return;
+        const parents = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
+        const kids = parents.map((b) => b.createChild());
+        if (!kids.length) return;
+        for (const k of kids) k.length = k.minLength;
+        Bone.setSelection(kids);
+        Bone.modal = { kids, parents };
+        Bone.modalAim(kids[0].scene.input.activePointer);
+    }
+
+    /** the extruded bones point at the mouse; their length is the distance to it */
+    private static modalAim(p: Input.Pointer) {
+        if (!Bone.modal) return;
+        const t = Bone.snapPoint(p.worldX, p.worldY, p);
+        for (const k of Bone.modal.kids) {
+            const dx = t.x - k.pivot.x;
+            const dy = t.y - k.pivot.y;
+            k.length = Math.max(k.minLength, Math.hypot(dx, dy));
+            k.angle = Math.atan2(dy, dx);
+            k.layout();
+        }
+    }
+
+    static modalConfirm() {
+        const m = Bone.modal;
+        if (!m) return;
+        Bone.modal = null;
+        Bone.setSelection(m.kids);
+        for (const k of m.kids) Bone.onChange?.(k);
+        Bone.onStructureChange?.();
+    }
+
+    static modalCancel() {
+        const m = Bone.modal;
+        if (!m) return;
+        Bone.modal = null;
+        for (const k of m.kids) {
+            if (Bone.onDiscard) Bone.onDiscard(k);
+            else k.kill();
+        }
+        Bone.setSelection(m.parents.filter((b) => b.alive));
+        Bone.onStructureChange?.();
     }
 
     /**
@@ -1021,7 +1104,7 @@ export class Bone {
     refresh() {
         const s = this.isSelected && !this.hidden && this.alive;
         this.pivot.setVisible(s);
-        this.poll.setVisible(s);
+        this.poll.setVisible(s && !this.ikRole);
         this.drawBone();
     }
 
@@ -1042,8 +1125,40 @@ export class Bone {
             this.graphics.strokePath();
         }
 
+        if (this.ikRole) {
+            // IK target (disc) / pole (diamond): a small marker, no bone body
+            const r = 7 * Bone.ui;
+            const x = this.pivot.x;
+            const y = this.pivot.y;
+            this.graphics.fillStyle(this.displayColor, this.isSelected ? 1 : 0.85);
+            if (this.ikRole === "target") this.graphics.fillCircle(x, y, r);
+            else
+                this.graphics.fillPoints(
+                    [
+                        { x, y: y - r * 1.2 },
+                        { x: x + r, y },
+                        { x, y: y + r * 1.2 },
+                        { x: x - r, y },
+                    ] as never,
+                    true,
+                );
+            this.graphics.lineStyle(
+                (this.isSelected ? 2.5 : 1.2) * Bone.ui,
+                this.isSelected ? 0xffffff : 0x101010,
+            );
+            if (this.ikRole === "target") this.graphics.strokeCircle(x, y, r);
+            else
+                this.graphics.strokePoints(
+                    [
+                        { x, y: y - r * 1.2 },
+                        { x: x + r, y },
+                        { x, y: y + r * 1.2 },
+                        { x: x - r, y },
+                    ] as never,
+                    true,
+                );
+        } else {
         // Blender-style octahedral bone: a thin diamond, widest a little way out from the pivot
-        {
             const px = this.pivot.x;
             const py = this.pivot.y;
             const dx = this.poll.x - px;

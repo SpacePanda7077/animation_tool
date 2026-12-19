@@ -124,7 +124,9 @@ export function symmetrizeSelection(builder: ObjectBuilder): Bone[] {
         const ik = IKConstraint.createFromSelection(builder.scene);
         if (prev.length) Bone.setSelection(prev);
         if (!ik) continue;
-        ik.name = flipName(c.name) ?? `${c.name} mirror`;
+        ik.setName(flipName(c.name) ?? `${c.name} mirror`);
+        ik.setTargetName(flipName(c.targetName) ?? `${ik.name} target`);
+        ik.setPoleName(flipName(c.poleName) ?? `${ik.name} pole`);
         ik.setTargetPos(mx(c.targetX), c.targetY);
         ik.setPolePos(mx(c.poleX), c.poleY);
     }

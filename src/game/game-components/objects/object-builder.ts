@@ -1,3 +1,4 @@
+import { deleteObject } from "./delete";
 import { Scene } from "phaser";
 import { rect_config, sprite_config } from "./configuration";
 import { Rect } from "./objetcs/Rect";
@@ -36,6 +37,9 @@ export class ObjectBuilder {
         };
         // every bone (also ones made with E) is registered itself
         Bone.onCreate = (bone) => this.addToObjects(bone);
+        Bone.onDiscard = (bone) => {
+            deleteObject(bone);
+        };
         Bone.onStructureChange = () =>
             useObjectsStore.getState().refreshLayers();
     }

@@ -225,7 +225,7 @@ const parseId = (id: string): [string, number] => {
     return [id.slice(0, i), Number(id.slice(i + 1))];
 };
 
-const copyTracks = (t: Tracks): Tracks => {
+export const copyTracks = (t: Tracks): Tracks => {
     const out: Tracks = {};
     for (const id of Object.keys(t)) out[id] = t[id].map((k) => ({ ...k }));
     return out;
@@ -634,15 +634,8 @@ class Animation {
                 const keys = tracks[o.id];
                 o.setLook(keys?.length && Bone.mode === "pose" ? lookAt(keys, frame) : null);
             }
-            // IK handles follow their keys (the chain re-solves toward them); an IK without keys just sits on its chain
-            if (Bone.mode === "pose") {
-                for (const c of IKConstraint.all) {
-                    const keys = tracks[c.id];
-                    const s = keys && sample(keys, frame);
-                    if (s) c.setPlayback(s.x, s.y, s.px, s.py);
-                    else c.anchor();
-                }
-            }
+            // the IK target / pole bones just got their keys like any bone: the chains re-solve toward them
+            if (Bone.mode === "pose") IKConstraint.syncAll();
         });
     }
 
@@ -671,13 +664,7 @@ class Animation {
                 if (!(o instanceof Rect) || !o.alive) continue;
                 o.setLook(Bone.mode === "pose" ? (ev.looks[o.id] ?? null) : null);
             }
-            if (Bone.mode === "pose") {
-                for (const c of IKConstraint.all) {
-                    const p = ev.iks[c.id];
-                    if (p) c.setPlayback(p.x, p.y, p.px, p.py);
-                    else c.anchor();
-                }
-            }
+            if (Bone.mode === "pose") IKConstraint.syncAll();
         });
     }
 
@@ -813,7 +800,8 @@ class Animation {
             });
             ids.push(keyId(b.id, frame));
         }
-        // IK handles: the selected IK, and every IK whose chain has a selected bone
+        // IKs: the picked one, the grouped ones and every IK whose chain has a selected bone get their target and
+        // pole bones keyed (they are bones), and the chain's own bones too, so a game that doesn't solve IK still plays the motion
         const picked = useObjectsStore.getState().selectedIK?.ik;
         for (const c of IKConstraint.all) {
             if (!c.enabled) continue;
@@ -824,20 +812,7 @@ class Animation {
                 !Bone.selection.has(c.boneB)
             )
                 continue;
-            const old = tracks[c.id] ?? [];
-            const same = old.find((k) => k.frame === frame);
-            tracks[c.id] = putKey(old, {
-                frame,
-                rot: 0,
-                x: c.targetX,
-                y: c.targetY,
-                px: c.poleX,
-                py: c.poleY,
-                interp: same?.interp ?? old[old.length - 1]?.interp ?? "linear",
-            });
-            ids.push(keyId(c.id, frame));
-            // the chain's own bones get a key too, so a game that doesn't solve IK still plays the motion
-            for (const b of [c.boneA, c.boneB]) {
+            for (const b of [c.targetBone, c.poleBone, c.boneA, c.boneB]) {
                 if (!b.alive || Bone.selection.has(b)) continue;
                 const ob = tracks[b.id] ?? [];
                 tracks[b.id] = putKey(ob, {
@@ -900,29 +875,6 @@ class Animation {
         if (!animating() || !this.builder) return;
         const st = useAnimationStore.getState();
         const f = Math.min(st.end, Math.max(0, Math.round(frame)));
-        const ik = IKConstraint.all.find((c) => c.id === boneId);
-        if (ik) {
-            const tracks = copyTracks(st.tracks);
-            const old = tracks[ik.id] ?? [];
-            const s = sample(old, f) ?? {
-                rot: 0,
-                x: ik.targetX,
-                y: ik.targetY,
-                px: ik.poleX,
-                py: ik.poleY,
-            };
-            tracks[ik.id] = putKey(old, {
-                frame: f,
-                rot: 0,
-                x: s.x,
-                y: s.y,
-                px: s.px ?? ik.poleX,
-                py: s.py ?? ik.poleY,
-                interp: old.find((k) => k.frame === f)?.interp ?? "linear",
-            });
-            this.commit(tracks, [keyId(ik.id, f)]);
-            return;
-        }
         const b = this.builder.registry.get(boneId);
         if (!(b instanceof Bone) || !b.alive) return;
         const tracks = copyTracks(st.tracks);
@@ -946,7 +898,7 @@ class Animation {
         const ids = [...Bone.selection].map((b) => keyId(b.id, frame));
         for (const c of IKConstraint.all)
             if (Bone.selection.has(c.boneA) || Bone.selection.has(c.boneB))
-                ids.push(keyId(c.id, frame));
+                ids.push(keyId(c.targetBone.id, frame), keyId(c.poleBone.id, frame));
         this.removeKeys(new Set(ids));
     }
 
@@ -1034,34 +986,14 @@ class Animation {
         if (st.selected.length) {
             const items = st.selected
                 .map((id) => parseId(id))
-                .filter(
-                    ([bid]) =>
-                        reg.get(bid) instanceof Bone ||
-                        IKConstraint.all.some((c) => c.id === bid),
-                );
+                .filter(([bid]) => reg.get(bid) instanceof Bone);
             if (!items.length) return false;
             base = Math.min(...items.map(([, f]) => f));
             let last = base;
             for (const [bid, f] of items) {
                 const k = st.tracks[bid]?.find((x) => x.frame === f);
-                const ikc = IKConstraint.all.find((c) => c.id === bid);
                 if (!k) continue;
                 last = Math.max(last, f);
-                if (ikc) {
-                    out.push({
-                        boneId: bid,
-                        name: ikc.name,
-                        df: f - base,
-                        rot: k.rot,
-                        x: k.x,
-                        y: k.y,
-                        interp: k.interp,
-                        ik: true,
-                        px: k.px,
-                        py: k.py,
-                    });
-                    continue;
-                }
                 const b = reg.get(bid) as Bone;
                 out.push({
                     boneId: bid,
@@ -1085,6 +1017,11 @@ class Animation {
             : useObjectsStore
                   .getState()
                   .objects.filter((o): o is Bone => o instanceof Bone);
+        // the target / pole bones of every IK whose chain is picked go along (they are what places the limbs)
+        for (const ik of IKConstraint.all)
+            if (Bone.selection.has(ik.boneA) || Bone.selection.has(ik.boneB))
+                for (const m of [ik.targetBone, ik.poleBone])
+                    if (!bones.includes(m)) bones.push(m);
         for (const b of bones) {
             if (!b.alive) continue;
             out.push({
@@ -1097,28 +1034,6 @@ class Animation {
                 interp: "linear",
             });
         }
-        // the IK constraints too (their target and pole are what really place the limbs): all of them, or the ones
-        // whose chain contains a selected bone
-        for (const ik of IKConstraint.all) {
-            if (
-                Bone.selection.size &&
-                !Bone.selection.has(ik.boneA) &&
-                !Bone.selection.has(ik.boneB)
-            )
-                continue;
-            out.push({
-                boneId: ik.id,
-                name: ik.name,
-                df: 0,
-                rot: 0,
-                x: ik.targetX,
-                y: ik.targetY,
-                px: ik.poleX,
-                py: ik.poleY,
-                interp: "linear",
-                ik: true,
-            });
-        }
         if (!out.length) return false;
         useAnimationStore.setState({ clip: { keys: out, span: 0 } });
         return true;
@@ -1128,6 +1043,15 @@ class Animation {
     private counterpart(boneId: string, name: string): Bone | null {
         const reg = this.builder?.registry;
         const self = reg?.get(boneId);
+        // an IK target / pole goes to the same marker of the opposite IK (the one on the opposite-side bones)
+        if (self instanceof Bone && self.ikRole) {
+            const ik = IKConstraint.all.find((c) => c.id === self.ikOwner);
+            const a = ik && this.counterpart(ik.boneA.id, ik.boneA.name);
+            if (ik && a && a !== ik.boneA) {
+                const o = IKConstraint.all.find((c) => c.boneA === a);
+                if (o) return self.ikRole === "target" ? o.targetBone : o.poleBone;
+            }
+        }
         // a partner made by Symmetrize wins over names
         if (self instanceof Bone && self.mirror) {
             const m = reg?.get(self.mirror);
@@ -1158,62 +1082,21 @@ class Animation {
         let end = st.end;
         let moved = 0;
         const unpaired: string[] = [];
-        const drivenBy: string[] = [];
         // Auto: mirror the whole paste (the bones on the centre line too) when the pairs are set up as mirror images
         let autoMirror = false;
         if (flip && st.flipMode === "auto") {
             let pairs = 0;
             let mirrored = 0;
             for (const c of clip.keys) {
-                if (c.ik) continue;
                 const src = this.builder.registry.get(c.boneId);
                 const dst = this.counterpart(c.boneId, c.name);
-                if (!(src instanceof Bone) || !dst || dst === src) continue;
+                if (!(src instanceof Bone) || src.ikRole || !dst || dst === src) continue;
                 pairs++;
                 if (looksMirrored(src, dst)) mirrored++;
             }
             autoMirror = pairs > 0 && mirrored * 2 >= pairs;
         }
         for (const c of clip.keys) {
-            if (c.ik) {
-                const other = flip ? flipName(c.name) : null;
-                const srcIk = IKConstraint.all.find((q) => q.id === c.boneId);
-                // the opposite IK: by name ("Leg IK L" -> "Leg IK R"), else the IK on the opposite-side bones
-                let ik: IKConstraint | undefined =
-                    (other && IKConstraint.all.find((q) => q.name === other)) ||
-                    undefined;
-                if (!ik && flip && srcIk) {
-                    const a = this.counterpart(srcIk.boneA.id, srcIk.boneA.name);
-                    if (a && a !== srcIk.boneA)
-                        ik = IKConstraint.all.find((q) => q.boneA === a);
-                }
-                ik ??= srcIk;
-                if (!ik) continue;
-                if (flip && ik === srcIk && !unpaired.includes(c.name))
-                    unpaired.push(c.name);
-                const frame = at + c.df;
-                end = Math.max(end, frame);
-                let { x, y, px, py } = c;
-                if (flip && (st.flipMode === "mirror" || autoMirror)) {
-                    // the target and the pole are world points: mirror them across the symmetry line
-                    let root: Bone = ik.boneA;
-                    while (root.parent) root = root.parent;
-                    const axis = Bone.symmetryAxis ?? root.baseX;
-                    x = 2 * axis - x;
-                    if (px !== undefined) px = 2 * axis - px;
-                }
-                tracks[ik.id] = putKey(tracks[ik.id] ?? [], {
-                    frame,
-                    rot: c.rot,
-                    x,
-                    y,
-                    px,
-                    py,
-                    interp: c.interp,
-                });
-                ids.push(keyId(ik.id, frame));
-                continue;
-            }
             const reg = this.builder.registry.get(c.boneId);
             const target = flip
                 ? this.counterpart(c.boneId, c.name)
@@ -1222,13 +1105,6 @@ class Animation {
                   : null;
             if (!target) continue;
             if (flip) {
-                const driver = IKConstraint.all.find(
-                    (q) =>
-                        (q.boneA === target || q.boneB === target) &&
-                        (tracks[q.id]?.length ?? 0) > 0,
-                );
-                if (driver && !drivenBy.includes(driver.name))
-                    drivenBy.push(driver.name);
                 if (target.id !== c.boneId) moved++;
                 else if (!unpaired.includes(c.name)) unpaired.push(c.name);
             }
@@ -1261,11 +1137,7 @@ class Animation {
         }
         if (!ids.length) return;
         if (flip) {
-            const ikNote = drivenBy.length
-                ? `Flip paste: ${drivenBy.join(", ")} has IK keys, and IK overrides the bones. Select the IK keys too when copying (or delete that IK's keys).`
-                : "";
             const msg =
-                ikNote ||
                 (moved === 0
                     ? `Flip paste: no opposite-side bones found. Name bones with L/R or Left/Right (e.g. "Arm L" / "Arm R").`
                     : unpaired.length

@@ -5,7 +5,8 @@ import { EventHandler } from "../game-components/EventHandler/EventHandler";
 import { Grid } from "../game-components/grid";
 import { history } from "../game-components/history";
 import { animation } from "../game-components/animation";
-import { IKConstraint, addIKFromSelection } from "../game-components/ik";
+import { IKConstraint } from "../game-components/ik";
+import { useIkPickStore, ikPickHooks } from "../../store/ik-pick-store";
 import { FxLayer } from "../game-components/fx-layer";
 import { initProjectPersistence } from "../game-components/project";
 import { useObjectsStore } from "../../store/object-store";
@@ -201,11 +202,45 @@ export class Game extends Scene {
         initProjectPersistence(this, this.objectBuilder);
 
         // IK: create from UI, refresh handles on mode change
+        // like Blender: select the two bones of the chain, press IK, then click the target (and a pole) bone
         EventBus.on("add-ik", () => {
-            const ik = addIKFromSelection(this);
-            if (ik) {
-                useObjectsStore.getState().bump();
+            const sel = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
+            if (sel.length !== 2) {
+                useIkPickStore
+                    .getState()
+                    .fail("Select two bones first: an upper bone and its child (e.g. thigh and shin), then press IK.");
+                return;
             }
+            let [upper, lower] = sel;
+            if (upper.parent === lower) [upper, lower] = [lower, upper];
+            if (lower.parent !== upper) {
+                useIkPickStore
+                    .getState()
+                    .fail("The two bones must be a parent and its child (the second bone directly under the first).");
+                return;
+            }
+            useIkPickStore.getState().start(upper, lower);
+        });
+        ikPickHooks.confirm = () => {
+            const s = useIkPickStore.getState();
+            if (!s.active || !s.upper || !s.lower) return;
+            const { upper, lower, target, pole } = s;
+            s.cancel();
+            Bone.setSelection([upper, lower]);
+            const ik = IKConstraint.createFromSelection(this, {
+                target: target ?? undefined,
+                pole: pole ?? undefined,
+            });
+            if (ik) {
+                Bone.setSelection([ik.targetBone]);
+                useObjectsStore.getState().bump();
+            } else {
+                useIkPickStore.getState().fail("An IK already exists on these two bones.");
+            }
+        };
+        this.input.keyboard?.on("keydown", (e: KeyboardEvent) => {
+            if (e.key === "Escape" && useIkPickStore.getState().active)
+                useIkPickStore.getState().cancel();
         });
         EventBus.on("delete-ik", (id: string) => {
             const c = IKConstraint.all.find((x) => x.id === id);
@@ -258,6 +293,8 @@ export class Game extends Scene {
             history.destroy();
             IKConstraint.destroyAll();
             EventBus.off("add-ik");
+            ikPickHooks.confirm = null;
+            useIkPickStore.getState().cancel();
             EventBus.off("delete-ik");
             EventBus.off("toggle-ghost", this.onToggleGhost);
             EventBus.off("split-shift", this.onSplitShift);

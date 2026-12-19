@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
-import { IKConstraint } from "../../game/game-components/ik";
 import { Rect } from "../../game/game-components/objects/objetcs/Rect";
 import { useObjectsStore } from "../../store/object-store";
 import {
@@ -290,25 +289,6 @@ export default function Timeline() {
         .reverse()
         .filter((b) => !b.parent)
         .forEach((b) => walk(b, 0));
-    // one row per IK: its keys move the target and the pole
-    for (const c of IKConstraint.all) {
-        rows.push({
-            depth: 0,
-            bone: {
-                id: c.id,
-                name: `${c.name} (IK)`,
-                icon: "🎯",
-                get isActive() {
-                    return useObjectsStore.getState().selectedIK?.ik === c;
-                },
-                get isSelected() {
-                    return useObjectsStore.getState().selectedIK?.ik === c;
-                },
-                select: () => c.select("target"),
-            },
-        });
-    }
-
     // parts with a look track (smear / flash / opacity keys) get a row too
     for (const o of objects) {
         if (!(o instanceof Rect) || !o.alive || !tracks[o.id]?.length) continue;

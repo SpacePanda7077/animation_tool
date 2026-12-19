@@ -28,7 +28,7 @@ import {
     type CamFollow,
 } from "../game/game-components/nla";
 
-/** ids of the root bones (the character's own move is added to them) */
+/** ids of the root bones (the character's own move is added to them). The IK target / pole markers are root bones too: they are world points and travel with the character. */
 export function rootIds(): string[] {
     return useObjectsStore
         .getState()

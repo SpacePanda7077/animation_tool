@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Scene } from "phaser";
 import { Bone, type BoneState } from "./objects/objetcs/Bone";
+import { IKConstraint } from "./ik";
 import { Rect, type RectState } from "./objects/objetcs/Rect";
 import type { ObjectBuilder } from "./objects/object-builder";
 import { useObjectsStore, type Obj } from "../../store/object-store";
@@ -265,6 +266,7 @@ class History {
             .map((id) => reg.get(id))
             .filter((o): o is Obj => o !== undefined);
         useObjectsStore.getState().setObjects(order);
+        IKConstraint.prune(); // markers without their IK go, an IK without its markers goes
 
         if (snap.mode === "pose") useObjectsStore.getState().setMode("pose");
         animation.load(snap.anim); // keys back, and animated bones take the pose of the playhead

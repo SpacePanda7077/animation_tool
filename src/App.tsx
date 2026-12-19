@@ -8,6 +8,7 @@ import PreviewPanel from "./components/preview/PreviewPanel";
 import NlaEditor from "./components/nla/NlaEditor";
 import NlaViewport from "./components/nla/NlaViewport";
 import EffectDesigner from "./components/effects/EffectDesigner";
+import IkPickPanel from "./components/IkPickPanel";
 
 function App() {
     //  References to the PhaserGame component (game and scene are exposed)
@@ -23,6 +24,7 @@ function App() {
                 <NlaEditor />
                 <NlaViewport />
                 <EffectDesigner />
+                <IkPickPanel />
             </div>
         </div>
     );

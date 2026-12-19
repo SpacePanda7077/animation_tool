@@ -865,32 +865,6 @@ function Layers() {
                         () => c.select("ik"),
                         () => EventBus.emit("delete-ik", c.id),
                     )}
-                    {ikRow(
-                        c.id + "t",
-                        "🎯",
-                        c.targetName,
-                        1,
-                        selectedIK?.ik === c && selectedIK.part === "target",
-                        () => c.select("target"),
-                        undefined,
-                        {
-                            hidden: c.targetHidden,
-                            toggle: () => c.setTargetHidden(!c.targetHidden),
-                        },
-                    )}
-                    {ikRow(
-                        c.id + "p",
-                        "◆",
-                        c.poleName,
-                        1,
-                        selectedIK?.ik === c && selectedIK.part === "pole",
-                        () => c.select("pole"),
-                        undefined,
-                        {
-                            hidden: c.poleHidden,
-                            toggle: () => c.setPoleHidden(!c.poleHidden),
-                        },
-                    )}
                 </div>
             ))}
             {rootRects.map((o) => renderNode(o, 0))}
@@ -968,82 +942,7 @@ function Properties() {
                 </div>
             );
         }
-        const isTarget = part === "target";
-        return (
-            <div className="flex flex-col gap-3">
-                <NameField
-                    key={ik.id + part}
-                    value={isTarget ? ik.targetName : ik.poleName}
-                    onCommit={(v) =>
-                        isTarget ? ik.setTargetName(v) : ik.setPoleName(v)
-                    }
-                />
-                <Group label="Position (world)">
-                    <NumberField
-                        label="X"
-                        value={isTarget ? ik.targetX : ik.poleX}
-                        disabled={!posing}
-                        onCommit={(v) =>
-                            isTarget
-                                ? ik.setTargetPos(v, ik.targetY)
-                                : ik.setPolePos(v, ik.poleY)
-                        }
-                    />
-                    <NumberField
-                        label="Y"
-                        value={isTarget ? ik.targetY : ik.poleY}
-                        disabled={!posing}
-                        onCommit={(v) =>
-                            isTarget
-                                ? ik.setTargetPos(ik.targetX, v)
-                                : ik.setPolePos(ik.poleX, v)
-                        }
-                    />
-                </Group>
-                <Info label="Belongs to" value={ik.name} />
-                <label className="flex items-center gap-2 text-xs text-white select-none">
-                    <input
-                        type="checkbox"
-                        checked={
-                            isTarget ? ik.targetHidden : ik.poleHidden
-                        }
-                        onChange={(e) =>
-                            isTarget
-                                ? ik.setTargetHidden(e.target.checked)
-                                : ik.setPoleHidden(e.target.checked)
-                        }
-                    />
-                    Hide in the editor (the IK keeps working)
-                </label>
-                {!isTarget && (
-                    <>
-                        <label className="flex items-center gap-2 text-xs text-white select-none">
-                            <input
-                                type="checkbox"
-                                checked={ik.poleParented}
-                                onChange={(e) =>
-                                    ik.setPoleParented(e.target.checked)
-                                }
-                            />
-                            Parent to target (keep offset)
-                        </label>
-                        {ik.poleParented && (
-                            <Info
-                                label="Offset from target"
-                                value={`${Math.round(ik.poleOffX)}, ${Math.round(ik.poleOffY)}`}
-                            />
-                        )}
-                    </>
-                )}
-                <div className="text-[11px] text-[#878080]">
-                    {posing
-                        ? isTarget
-                            ? "Drag the green dot, or type a position. The chain reaches it."
-                            : "Drag the purple dot, or type a position. The knee / elbow bends towards it."
-                        : "Switch to pose mode to move it."}
-                </div>
-            </div>
-        );
+        return null; // a target / pole is a bone now: select it in the bone list
     }
 
     if (!selected) {

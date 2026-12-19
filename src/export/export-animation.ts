@@ -324,8 +324,9 @@ export function buildExport(options: ExportOptions): ExportResult {
     }
 
     // ---------- bones (parents first) ----------
+    // IK target / pole markers are bones in the editor only; the file describes them as `ik` entries
     const allBones = objects.filter(
-        (o): o is Bone => o instanceof Bone && o.alive,
+        (o): o is Bone => o instanceof Bone && o.alive && !o.ikRole,
     );
     const ordered: Bone[] = [];
     const walk = (b: Bone) => {

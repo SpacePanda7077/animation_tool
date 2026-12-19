@@ -46,7 +46,13 @@ export function deleteObject(obj: Obj): boolean {
 
         // an IK can't work without its bones
         for (const c of [...IKConstraint.all]) {
-            if (bones.includes(c.boneA) || bones.includes(c.boneB)) c.destroy();
+            if (
+                bones.includes(c.boneA) ||
+                bones.includes(c.boneB) ||
+                bones.includes(c.targetBone) ||
+                bones.includes(c.poleBone)
+            )
+                c.destroy();
         }
 
         // the parent forgets the deleted branch (undo gets it back from the snapshot)
