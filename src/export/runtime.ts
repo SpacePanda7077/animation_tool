@@ -280,6 +280,57 @@ export function solve2Bone(
 }
 
 /**
+ * A chain of any length (a tail, a cape, a tentacle) reaching for a point, solved with FABRIK from the chain's
+ * setup shape: `lens` are the bone lengths root -> tip and `angles` the world angles the chain starts from.
+ * Out of reach it stretches straight at the target. Returns the new world angle of every bone.
+ */
+export function solveChain(
+    rootX: number,
+    rootY: number,
+    lens: number[],
+    angles: number[],
+    targetX: number,
+    targetY: number,
+): number[] {
+    const n = lens.length;
+    const px = [rootX];
+    const py = [rootY];
+    for (let i = 0; i < n; i++) {
+        px.push(px[i] + Math.cos(angles[i]) * lens[i]);
+        py.push(py[i] + Math.sin(angles[i]) * lens[i]);
+    }
+    const total = lens.reduce((s, l) => s + l, 0);
+    const reach = Math.hypot(targetX - rootX, targetY - rootY);
+    if (reach >= total - 1e-4) {
+        const a = Math.atan2(targetY - rootY, targetX - rootX);
+        return lens.map(() => a);
+    }
+    // pull joint i towards `fx, fy` so it sits `len` away from it
+    const pull = (i: number, fx: number, fy: number, len: number, ang: number) => {
+        let dx = px[i] - fx;
+        let dy = py[i] - fy;
+        let d = Math.hypot(dx, dy);
+        if (d < 1e-9) {
+            dx = Math.cos(ang);
+            dy = Math.sin(ang);
+            d = 1;
+        }
+        px[i] = fx + (dx / d) * len;
+        py[i] = fy + (dy / d) * len;
+    };
+    for (let it = 0; it < 24; it++) {
+        if (Math.hypot(px[n] - targetX, py[n] - targetY) < 0.05) break;
+        px[n] = targetX;
+        py[n] = targetY;
+        for (let i = n - 1; i >= 0; i--) pull(i, px[i + 1], py[i + 1], lens[i], angles[i] + Math.PI);
+        px[0] = rootX;
+        py[0] = rootY;
+        for (let i = 1; i <= n; i++) pull(i, px[i - 1], py[i - 1], lens[i - 1], angles[i - 1]);
+    }
+    return lens.map((_, i) => Math.atan2(py[i + 1] - py[i], px[i + 1] - px[i]));
+}
+
+/**
  * World transforms of every bone and part at `frame`.
  * Pass animationName = null for the setup pose.
  */
@@ -372,7 +423,18 @@ function solveBase(
             const input = ik![driven.name];
             const w = Math.min(1, input.weight ?? 1);
             const lower = data.bones.find((q) => q.name === driven.boneB);
-            if (lower) {
+            const links = driven.chain
+                ?.map((n) => data.bones.find((q) => q.name === n))
+                .filter((q): q is ExportBone => !!q);
+            if (links && driven.chain && links.length === driven.chain.length && links.length > 2) {
+                // a long chain (tail, cape): FABRIK from the setup shape, under whatever the parent bones are doing
+                const lens = links.map((q, i) => (i < links.length - 1 ? Math.hypot(links[i + 1].x, links[i + 1].y) || q.length : q.length));
+                const start: number[] = [(p ? p.rotation : 0) + b.rotation];
+                for (let i = 1; i < links.length; i++) start.push(start[i - 1] + links[i].rotation);
+                const out = solveChain(x, y, lens, start, input.x, input.y);
+                rotation = lerpAngle(rotation, out[0], w);
+                for (let i = 1; i < links.length; i++) ikB.set(links[i].name, { angle: out[i], w });
+            } else if (lower) {
                 let side: 1 | -1 = input.bend ?? driven.bend;
                 if (input.pole)
                     side =

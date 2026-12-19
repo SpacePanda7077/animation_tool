@@ -1,0 +1,457 @@
+diff --git a/src/components/tab/Inspector.tsx b/src/components/tab/Inspector.tsx
+index 5671dd3..c8c091f 100644
+--- a/src/components/tab/Inspector.tsx
++++ b/src/components/tab/Inspector.tsx
+@@ -943,6 +943,12 @@ function Properties() {
+                     <Group label="Chain">
+                         <Info label="Upper bone" value={ik.boneA.name} />
+                         <Info label="Lower bone" value={ik.boneB.name} />
++                        {ik.mid.length > 0 && (
++                            <Info
++                                label="Chain"
++                                value={`${ik.chain.length} bones (tail / cape style, the pole is not used)`}
++                            />
++                        )}
+                     </Group>
+                     <label className="flex items-center gap-2 text-xs text-white select-none">
+                         <input
+diff --git a/src/export/binary.ts b/src/export/binary.ts
+index 0bfcc90..37901e2 100644
+--- a/src/export/binary.ts
++++ b/src/export/binary.ts
+@@ -142,9 +142,13 @@ export function encodeBinary(data: ExportData): Uint8Array {
+     w.uv(ik.length);
+     for (const c of ik) {
+         w.s(c.name); w.u16(bi(c.boneA)); w.u16(bi(c.boneB));
+-        w.u8((c.bend === -1 ? 1 : 0) | (c.target ? 2 : 0) | (c.pole ? 4 : 0));
++        w.u8((c.bend === -1 ? 1 : 0) | (c.target ? 2 : 0) | (c.pole ? 4 : 0) | (c.chain && c.chain.length > 2 ? 8 : 0));
+         if (c.target) w.s(c.target);
+         if (c.pole) w.s(c.pole);
++        if (c.chain && c.chain.length > 2) {
++            w.u8(c.chain.length);
++            for (const n of c.chain) w.u16(bi(n));
++        }
+     }
+ 
+     // points
+@@ -372,6 +376,11 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
+         const c: ExportIK = { name, boneA, boneB, bend: f & 1 ? -1 : 1 };
+         if (f & 2) c.target = r.s();
+         if (f & 4) c.pole = r.s();
++        if (f & 8) {
++            const n = r.u8();
++            c.chain = [];
++            for (let j = 0; j < n; j++) c.chain.push(bnames[r.u16()]);
++        }
+         ik.push(c);
+     }
+ 
+diff --git a/src/export/export-animation.ts b/src/export/export-animation.ts
+index 34cb86b..a439bd3 100644
+--- a/src/export/export-animation.ts
++++ b/src/export/export-animation.ts
+@@ -464,7 +464,7 @@ export function buildExport(options: ExportOptions): ExportResult {
+ 
+     // ---------- IK (the game drives these from code; animations don't key them) ----------
+     const liveIK = IKConstraint.all.filter(
+-        (c) => boneNames.has(c.boneA) && boneNames.has(c.boneB),
++        (c) => c.chain.every((b) => boneNames.has(b)),
+     );
+     const ikNames = uniqueNames(
+         liveIK.map((c) => c.name),
+@@ -486,6 +486,9 @@ export function buildExport(options: ExportOptions): ExportResult {
+         boneA: boneNames.get(c.boneA)!,
+         boneB: boneNames.get(c.boneB)!,
+         bend: c.bendSign(),
++        ...(c.chain.length > 2
++            ? { chain: c.chain.map((b) => boneNames.get(b)!) }
++            : {}),
+         target: targetNames[i],
+         pole: poleNames[i],
+     }));
+diff --git a/src/export/format.ts b/src/export/format.ts
+index bc33d34..3925a97 100644
+--- a/src/export/format.ts
++++ b/src/export/format.ts
+@@ -81,8 +81,10 @@ export type ExportIK = {
+     name: string;
+     /** the upper bone (thigh / upper arm) */
+     boneA: string;
+-    /** the lower bone (shin / forearm); its parent is boneA */
++    /** the lower bone (shin / forearm); its parent is boneA. For a long chain: the tip bone */
+     boneB: string;
++    /** a chain of more than two bones (tail, cape): every bone from boneA down to boneB, root first. Missing = two bones */
++    chain?: string[];
+     /** which way the middle joint (knee / elbow) bends: the side of the root -> target line the pole was on, 1 or -1 */
+     bend: 1 | -1;
+     /** name of the target object in the editor ("Left leg target"); older files don't have it, then it is "<name> target" */
+diff --git a/src/export/phaser/skeletor-phaser.ts b/src/export/phaser/skeletor-phaser.ts
+index f51d30b..6501a49 100644
+--- a/src/export/phaser/skeletor-phaser.ts
++++ b/src/export/phaser/skeletor-phaser.ts
+@@ -379,7 +379,11 @@ function rigOf(data: ExportData): Rig {
+     for (const c of data.ik ?? []) {
+         const a = index.get(c.boneA);
+         const b = index.get(c.boneB);
+-        if (a === undefined || b === undefined || parent[b] !== a) {
++        // the lower bone has to be below the upper one (a long chain: a tail, a cape, any number of bones between)
++        let below = false;
++        if (a !== undefined && b !== undefined)
++            for (let q = parent[b]; q >= 0; q = parent[q]) if (q === a) below = true;
++        if (a === undefined || b === undefined || !below) {
+             console.warn(
+                 `[skeletor] IK "${c.name}" needs two bones where the second is a child of the first, skipping it`,
+             );
+diff --git a/src/export/runtime.ts b/src/export/runtime.ts
+index 71cd943..2a640e1 100644
+--- a/src/export/runtime.ts
++++ b/src/export/runtime.ts
+@@ -279,6 +279,57 @@ export function solve2Bone(
+     return { angleA, angleB: Math.atan2(targetY - my, targetX - mx) };
+ }
+ 
++/**
++ * A chain of any length (a tail, a cape, a tentacle) reaching for a point, solved with FABRIK from the chain's
++ * setup shape: `lens` are the bone lengths root -> tip and `angles` the world angles the chain starts from.
++ * Out of reach it stretches straight at the target. Returns the new world angle of every bone.
++ */
++export function solveChain(
++    rootX: number,
++    rootY: number,
++    lens: number[],
++    angles: number[],
++    targetX: number,
++    targetY: number,
++): number[] {
++    const n = lens.length;
++    const px = [rootX];
++    const py = [rootY];
++    for (let i = 0; i < n; i++) {
++        px.push(px[i] + Math.cos(angles[i]) * lens[i]);
++        py.push(py[i] + Math.sin(angles[i]) * lens[i]);
++    }
++    const total = lens.reduce((s, l) => s + l, 0);
++    const reach = Math.hypot(targetX - rootX, targetY - rootY);
++    if (reach >= total - 1e-4) {
++        const a = Math.atan2(targetY - rootY, targetX - rootX);
++        return lens.map(() => a);
++    }
++    // pull joint i towards `fx, fy` so it sits `len` away from it
++    const pull = (i: number, fx: number, fy: number, len: number, ang: number) => {
++        let dx = px[i] - fx;
++        let dy = py[i] - fy;
++        let d = Math.hypot(dx, dy);
++        if (d < 1e-9) {
++            dx = Math.cos(ang);
++            dy = Math.sin(ang);
++            d = 1;
++        }
++        px[i] = fx + (dx / d) * len;
++        py[i] = fy + (dy / d) * len;
++    };
++    for (let it = 0; it < 24; it++) {
++        if (Math.hypot(px[n] - targetX, py[n] - targetY) < 0.05) break;
++        px[n] = targetX;
++        py[n] = targetY;
++        for (let i = n - 1; i >= 0; i--) pull(i, px[i + 1], py[i + 1], lens[i], angles[i] + Math.PI);
++        px[0] = rootX;
++        py[0] = rootY;
++        for (let i = 1; i <= n; i++) pull(i, px[i - 1], py[i - 1], lens[i - 1], angles[i - 1]);
++    }
++    return lens.map((_, i) => Math.atan2(py[i + 1] - py[i], px[i + 1] - px[i]));
++}
++
+ /**
+  * World transforms of every bone and part at `frame`.
+  * Pass animationName = null for the setup pose.
+@@ -372,7 +423,18 @@ function solveBase(
+             const input = ik![driven.name];
+             const w = Math.min(1, input.weight ?? 1);
+             const lower = data.bones.find((q) => q.name === driven.boneB);
+-            if (lower) {
++            const links = driven.chain
++                ?.map((n) => data.bones.find((q) => q.name === n))
++                .filter((q): q is ExportBone => !!q);
++            if (links && driven.chain && links.length === driven.chain.length && links.length > 2) {
++                // a long chain (tail, cape): FABRIK from the setup shape, under whatever the parent bones are doing
++                const lens = links.map((q, i) => (i < links.length - 1 ? Math.hypot(links[i + 1].x, links[i + 1].y) || q.length : q.length));
++                const start: number[] = [(p ? p.rotation : 0) + b.rotation];
++                for (let i = 1; i < links.length; i++) start.push(start[i - 1] + links[i].rotation);
++                const out = solveChain(x, y, lens, start, input.x, input.y);
++                rotation = lerpAngle(rotation, out[0], w);
++                for (let i = 1; i < links.length; i++) ikB.set(links[i].name, { angle: out[i], w });
++            } else if (lower) {
+                 let side: 1 | -1 = input.bend ?? driven.bend;
+                 if (input.pole)
+                     side =
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 0972ff3..3c55d74 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -804,11 +804,10 @@ class Animation {
+             if (
+                 c !== picked &&
+                 !IKConstraint.group.has(c) &&
+-                !Bone.selection.has(c.boneA) &&
+-                !Bone.selection.has(c.boneB)
++                !c.chain.some((q) => Bone.selection.has(q))
+             )
+                 continue;
+-            for (const b of [c.targetBone, c.poleBone, c.boneA, c.boneB]) {
++            for (const b of [c.targetBone, c.poleBone, ...c.chain]) {
+                 if (!b.alive || Bone.selection.has(b)) continue;
+                 const ob = tracks[b.id] ?? [];
+                 tracks[b.id] = putKey(ob, {
+@@ -893,7 +892,7 @@ class Animation {
+         const frame = Math.round(st.frame);
+         const ids = [...Bone.selection].map((b) => keyId(b.id, frame));
+         for (const c of IKConstraint.all)
+-            if (Bone.selection.has(c.boneA) || Bone.selection.has(c.boneB))
++            if (c.chain.some((q) => Bone.selection.has(q)))
+                 ids.push(keyId(c.targetBone.id, frame), keyId(c.poleBone.id, frame));
+         this.removeKeys(new Set(ids));
+     }
+@@ -1015,7 +1014,7 @@ class Animation {
+                   .objects.filter((o): o is Bone => o instanceof Bone);
+         // the target / pole bones of every IK whose chain is picked go along (they are what places the limbs)
+         for (const ik of IKConstraint.all)
+-            if (Bone.selection.has(ik.boneA) || Bone.selection.has(ik.boneB))
++            if (ik.chain.some((q) => Bone.selection.has(q)))
+                 for (const m of [ik.targetBone, ik.poleBone])
+                     if (!bones.includes(m)) bones.push(m);
+         for (const b of bones) {
+diff --git a/src/game/game-components/bendy.ts b/src/game/game-components/bendy.ts
+index 40f43c8..106f367 100644
+--- a/src/game/game-components/bendy.ts
++++ b/src/game/game-components/bendy.ts
+@@ -19,7 +19,7 @@ export function canResegment(chain: Bone[]): boolean {
+             return false;
+     }
+     return !IKConstraint.all.some(
+-        (c) => set.has(c.boneA) || set.has(c.boneB),
++        (c) => c.chain.some((q) => set.has(q)),
+     );
+ }
+ 
+diff --git a/src/game/game-components/ik.ts b/src/game/game-components/ik.ts
+index 0fe8ce4..28d65f5 100644
+--- a/src/game/game-components/ik.ts
++++ b/src/game/game-components/ik.ts
+@@ -2,6 +2,7 @@ import type { Scene, GameObjects } from "phaser";
+ import { Bone } from "./objects/objetcs/Bone";
+ import { useObjectsStore } from "../../store/object-store";
+ import { history } from "./history";
++import { solveChain } from "../../export/runtime";
+ 
+ /**
+  * 2-bone IK constraint. The target and the pole are real bones (Bone.ikRole), so they can be named, coloured, parented,
+@@ -98,6 +99,8 @@ export class IKConstraint {
+     name: string;
+     boneA: Bone;
+     boneB: Bone;
++    /** the bones strictly between boneA and boneB, root first (empty for a normal two-bone IK) */
++    mid: Bone[] = [];
+     enabled = true;
+ 
+     /** the target and the pole are bones (small markers, not exported as bones) */
+@@ -126,10 +129,12 @@ export class IKConstraint {
+ 
+     private constructor(
+         scene: Scene,
+-        boneA: Bone,
+-        boneB: Bone,
++        chain: Bone[],
+         existing?: { target?: Bone; pole?: Bone },
+     ) {
++        const boneA = chain[0];
++        const boneB = chain[chain.length - 1];
++        this.mid = chain.slice(1, -1);
+         this.id = `ik-${nextId++}`;
+         this.name = `IK ${nextId - 1}`;
+         this.scene = scene;
+@@ -174,6 +179,31 @@ export class IKConstraint {
+             if (b.ikRole) b.ikOwner = this.id;
+     }
+ 
++    /** every bone of the chain, root first (a tail or cape has more than two) */
++    get chain(): Bone[] {
++        return [this.boneA, ...this.mid, this.boneB];
++    }
++
++    /**
++     * The chain a selection stands for: the picked bones must lie on one line of parent -> child; the bones between
++     * the first and the last are included. null when they don't (or fewer than two).
++     */
++    static chainOf(bones: Bone[]): Bone[] | null {
++        const sel = bones.filter((b) => b.alive && !b.ikRole);
++        if (sel.length < 2) return null;
++        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
++        const low = sel.reduce((a, b) => (depth(b) > depth(a) ? b : a));
++        const line: Bone[] = [];
++        let top: Bone | null = low;
++        while (top) {
++            line.unshift(top);
++            if (sel.every((b) => line.includes(b))) break;
++            top = top.parent;
++        }
++        if (!top || !sel.every((b) => line.includes(b)) || line.length < 2) return null;
++        return line;
++    }
++
+     private owns(b: Bone) {
+         return b.ikRole !== null && b.ikOwner === this.id;
+     }
+@@ -368,19 +398,10 @@ export class IKConstraint {
+         scene: Scene,
+         existing?: { target?: Bone; pole?: Bone },
+     ): IKConstraint | null {
+-        const sel = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
+-        if (sel.length !== 2) return null;
+-
+-        let upper = sel[0];
+-        let lower = sel[1];
+-
+-        if (lower.parent === upper) {
+-            // good
+-        } else if (upper.parent === lower) {
+-            [upper, lower] = [lower, upper];
+-        } else {
+-            return null;
+-        }
++        const chain = IKConstraint.chainOf([...Bone.selection]);
++        if (!chain) return null;
++        const upper = chain[0];
++        const lower = chain[chain.length - 1];
+ 
+         if (
+             IKConstraint.all.some(
+@@ -390,7 +411,7 @@ export class IKConstraint {
+             return null;
+         }
+ 
+-        return new IKConstraint(scene, upper, lower, existing);
++        return new IKConstraint(scene, chain, existing);
+     }
+ 
+     /** Is this bone driven by any active IK? */
+@@ -402,19 +423,49 @@ export class IKConstraint {
+         IKConstraint.lockedBones.clear();
+         for (const c of IKConstraint.all) {
+             if (c.destroyed || !c.enabled) continue;
+-            IKConstraint.lockedBones.add(c.boneA);
+-            IKConstraint.lockedBones.add(c.boneB);
++            for (const b of c.chain) IKConstraint.lockedBones.add(b);
+         }
+     }
+ 
+     solve() {
+         if (!this.enabled || this.destroyed) return;
+         if (Bone.mode !== "pose") return;
+-        if (!this.boneA.alive || !this.boneB.alive) return;
++        if (!this.chain.every((b) => b.alive)) return;
+         if (!this.targetBone.alive || !this.poleBone.alive) return;
+ 
+         const root = this.getChainRootWorld();
+ 
++        if (this.mid.length) {
++            // a long chain (tail, cape): reach for the target from the chain's setup shape, no pole
++            const chain = this.chain;
++            const start: number[] = [];
++            let prev = this.boneA.parent ? this.boneA.parent.angle : 0;
++            for (const b of chain) {
++                prev += b.rel;
++                start.push(prev);
++            }
++            const out = solveChain(
++                root.x,
++                root.y,
++                chain.map((b) => b.length),
++                start,
++                this.targetX,
++                this.targetY,
++            );
++            history.silent(() => {
++                let parentAngle = this.boneA.parent ? this.boneA.parent.angle : 0;
++                chain.forEach((b, i) => {
++                    b.poseRel = out[i] - parentAngle - b.rel;
++                    b.poseX = 0;
++                    b.poseY = 0;
++                    parentAngle = out[i];
++                });
++                (this.boneA.parent ? this.findRoot(this.boneA) : this.boneA).layout();
++            });
++            useObjectsStore.getState().bump();
++            return;
++        }
++
+         const result = solve2BoneIK(
+             root.x,
+             root.y,
+diff --git a/src/game/game-components/objects/delete.ts b/src/game/game-components/objects/delete.ts
+index 575a100..975b488 100644
+--- a/src/game/game-components/objects/delete.ts
++++ b/src/game/game-components/objects/delete.ts
+@@ -47,8 +47,7 @@ export function deleteObject(obj: Obj): boolean {
+         // an IK can't work without its bones
+         for (const c of [...IKConstraint.all]) {
+             if (
+-                bones.includes(c.boneA) ||
+-                bones.includes(c.boneB) ||
++                c.chain.some((q) => bones.includes(q)) ||
+                 bones.includes(c.targetBone) ||
+                 bones.includes(c.poleBone)
+             )
+diff --git a/src/game/game-components/objects/objetcs/Bone.ts b/src/game/game-components/objects/objetcs/Bone.ts
+index 391d10d..1e24b1a 100644
+--- a/src/game/game-components/objects/objetcs/Bone.ts
++++ b/src/game/game-components/objects/objetcs/Bone.ts
+@@ -1045,7 +1045,7 @@ export class Bone {
+      */
+     get canDisconnectKeepOffset(): boolean {
+         if (this.posing || !this.parent || !this.connected) return false;
+-        return !IKConstraint.all.some((ik) => ik.boneB === this);
++        return !IKConstraint.all.some((ik) => ik.chain.slice(1).includes(this));
+     }
+ 
+     /**
+diff --git a/src/game/scenes/Game.ts b/src/game/scenes/Game.ts
+index 12941ec..edff22a 100644
+--- a/src/game/scenes/Game.ts
++++ b/src/game/scenes/Game.ts
+@@ -205,21 +205,20 @@ export class Game extends Scene {
+         // like Blender: select the two bones of the chain, press IK, then click the target (and a pole) bone
+         EventBus.on("add-ik", () => {
+             const sel = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
+-            if (sel.length !== 2) {
++            if (sel.length < 2) {
+                 useIkPickStore
+                     .getState()
+-                    .fail("Select two bones first: an upper bone and its child (e.g. thigh and shin), then press IK.");
++                    .fail("Select the first and the last bone of the chain (a thigh and shin, or the first and last bone of a tail), then press IK.");
+                 return;
+             }
+-            let [upper, lower] = sel;
+-            if (upper.parent === lower) [upper, lower] = [lower, upper];
+-            if (lower.parent !== upper) {
++            const chain = IKConstraint.chainOf(sel);
++            if (!chain) {
+                 useIkPickStore
+                     .getState()
+-                    .fail("The two bones must be a parent and its child (the second bone directly under the first).");
++                    .fail("The selected bones must lie on one chain: each one a child of the one before (the bones in between are included).");
+                 return;
+             }
+-            useIkPickStore.getState().start(upper, lower);
++            useIkPickStore.getState().start(chain[0], chain[chain.length - 1]);
+         });
+         ikPickHooks.confirm = () => {
+             const s = useIkPickStore.getState();
+@@ -235,7 +234,7 @@ export class Game extends Scene {
+                 Bone.setSelection([ik.targetBone]);
+                 useObjectsStore.getState().bump();
+             } else {
+-                useIkPickStore.getState().fail("An IK already exists on these two bones.");
++                useIkPickStore.getState().fail("An IK already exists on this chain.");
+             }
+         };
+         this.input.keyboard?.on("keydown", (e: KeyboardEvent) => {

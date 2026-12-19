@@ -1,0 +1,29 @@
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 5739931..7f142e1 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -1084,6 +1084,7 @@ class Animation {
+         const unpaired: string[] = [];
+         // Auto: mirror the whole paste (the bones on the centre line too) when the pairs are set up as mirror images
+         let autoMirror = false;
++        let autoInfo = "";
+         if (flip && st.flipMode === "auto") {
+             let pairs = 0;
+             let mirrored = 0;
+@@ -1095,6 +1096,7 @@ class Animation {
+                 if (looksMirrored(src, dst)) mirrored++;
+             }
+             autoMirror = pairs > 0 && mirrored * 2 >= pairs;
++            autoInfo = ` (Auto: ${mirrored}/${pairs} pairs look mirrored, so it ${autoMirror ? "mirrored" : "swapped without mirroring"}. Wrong? Pick Mirror or Swap in the flip dropdown.)`;
+         }
+         for (const c of clip.keys) {
+             const reg = this.builder.registry.get(c.boneId);
+@@ -1142,7 +1144,7 @@ class Animation {
+                     ? `Flip paste: no opposite-side bones found. Name bones with L/R or Left/Right (e.g. "Arm L" / "Arm R").`
+                     : unpaired.length
+                       ? `Flip paste: ${unpaired.join(", ")} has no opposite bone, pasted onto itself.`
+-                      : "");
++                      : autoInfo ? `Flip paste${autoInfo}` : "");
+             useAnimationStore.setState({ notice: msg });
+             if (msg)
+                 setTimeout(

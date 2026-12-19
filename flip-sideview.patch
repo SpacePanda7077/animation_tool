@@ -1,0 +1,38 @@
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 5739931..0972ff3 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -179,13 +179,9 @@ function looksMirrored(src: Bone, dst: Bone): boolean {
+     const same = Math.abs(wrapPi(b - a)) < 0.3;
+     const mirror = Math.abs(wrapPi(b + a - Math.PI)) < 0.3;
+     if (mirror !== same) return mirror;
+-    // vertical bones fit both: decide by which side of the symmetry line they stand on
+-    let root: Bone = src;
+-    while (root.parent) root = root.parent;
+-    const axis = Bone.symmetryAxis ?? root.baseX;
+-    const dx = src.pivot.x - axis;
+-    const dy = dst.pivot.x - axis;
+-    return Math.abs(dx) > 3 && Math.abs(dy) > 3 && dx * dy < 0;
++    // both fit (vertical bones, e.g. legs): a side-on character has them side by side, so a walk / run cycle must
++    // be SWAPPED (left does the right pose), never mirrored. Front-on rigs: pick Mirror in the flip dropdown.
++    return false;
+ }
+ type ClipKey = {
+     boneId: string;
+@@ -1111,13 +1107,10 @@ class Animation {
+             let { rot, x, y } = c;
+             // mirror: the target does the mirror image (turns the other way). A child's x runs along its parent,
+             // so only y flips; a root's x is across the world, so x flips.
+-            const linked =
+-                flip &&
+-                reg instanceof Bone &&
+-                reg.mirror === target.id;
++            // Swap really means swap: a Symmetrize partner is NOT mirrored by default (that made run / walk cycles
++            // do the opposite pose). Only Mirror mode, or Auto when the setup is a mirror image, flips the values.
+             const mirrorIt =
+-                flip &&
+-                (linked || st.flipMode === "mirror" || autoMirror);
++                flip && (st.flipMode === "mirror" || autoMirror);
+             if (mirrorIt) {
+                 rot = -rot;
+                 if (target.parent) y = -y;

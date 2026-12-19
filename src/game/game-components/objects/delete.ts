@@ -47,8 +47,7 @@ export function deleteObject(obj: Obj): boolean {
         // an IK can't work without its bones
         for (const c of [...IKConstraint.all]) {
             if (
-                bones.includes(c.boneA) ||
-                bones.includes(c.boneB) ||
+                c.chain.some((q) => bones.includes(q)) ||
                 bones.includes(c.targetBone) ||
                 bones.includes(c.poleBone)
             )

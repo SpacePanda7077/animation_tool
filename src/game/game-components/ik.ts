@@ -2,6 +2,7 @@ import type { Scene, GameObjects } from "phaser";
 import { Bone } from "./objects/objetcs/Bone";
 import { useObjectsStore } from "../../store/object-store";
 import { history } from "./history";
+import { solveChain } from "../../export/runtime";
 
 /**
  * 2-bone IK constraint. The target and the pole are real bones (Bone.ikRole), so they can be named, coloured, parented,
@@ -98,6 +99,8 @@ export class IKConstraint {
     name: string;
     boneA: Bone;
     boneB: Bone;
+    /** the bones strictly between boneA and boneB, root first (empty for a normal two-bone IK) */
+    mid: Bone[] = [];
     enabled = true;
 
     /** the target and the pole are bones (small markers, not exported as bones) */
@@ -126,10 +129,12 @@ export class IKConstraint {
 
     private constructor(
         scene: Scene,
-        boneA: Bone,
-        boneB: Bone,
+        chain: Bone[],
         existing?: { target?: Bone; pole?: Bone },
     ) {
+        const boneA = chain[0];
+        const boneB = chain[chain.length - 1];
+        this.mid = chain.slice(1, -1);
         this.id = `ik-${nextId++}`;
         this.name = `IK ${nextId - 1}`;
         this.scene = scene;
@@ -172,6 +177,31 @@ export class IKConstraint {
     private tag() {
         for (const b of [this.targetBone, this.poleBone])
             if (b.ikRole) b.ikOwner = this.id;
+    }
+
+    /** every bone of the chain, root first (a tail or cape has more than two) */
+    get chain(): Bone[] {
+        return [this.boneA, ...this.mid, this.boneB];
+    }
+
+    /**
+     * The chain a selection stands for: the picked bones must lie on one line of parent -> child; the bones between
+     * the first and the last are included. null when they don't (or fewer than two).
+     */
+    static chainOf(bones: Bone[]): Bone[] | null {
+        const sel = bones.filter((b) => b.alive && !b.ikRole);
+        if (sel.length < 2) return null;
+        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
+        const low = sel.reduce((a, b) => (depth(b) > depth(a) ? b : a));
+        const line: Bone[] = [];
+        let top: Bone | null = low;
+        while (top) {
+            line.unshift(top);
+            if (sel.every((b) => line.includes(b))) break;
+            top = top.parent;
+        }
+        if (!top || !sel.every((b) => line.includes(b)) || line.length < 2) return null;
+        return line;
     }
 
     private owns(b: Bone) {
@@ -368,19 +398,10 @@ export class IKConstraint {
         scene: Scene,
         existing?: { target?: Bone; pole?: Bone },
     ): IKConstraint | null {
-        const sel = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
-        if (sel.length !== 2) return null;
-
-        let upper = sel[0];
-        let lower = sel[1];
-
-        if (lower.parent === upper) {
-            // good
-        } else if (upper.parent === lower) {
-            [upper, lower] = [lower, upper];
-        } else {
-            return null;
-        }
+        const chain = IKConstraint.chainOf([...Bone.selection]);
+        if (!chain) return null;
+        const upper = chain[0];
+        const lower = chain[chain.length - 1];
 
         if (
             IKConstraint.all.some(
@@ -390,7 +411,7 @@ export class IKConstraint {
             return null;
         }
 
-        return new IKConstraint(scene, upper, lower, existing);
+        return new IKConstraint(scene, chain, existing);
     }
 
     /** Is this bone driven by any active IK? */
@@ -402,18 +423,48 @@ export class IKConstraint {
         IKConstraint.lockedBones.clear();
         for (const c of IKConstraint.all) {
             if (c.destroyed || !c.enabled) continue;
-            IKConstraint.lockedBones.add(c.boneA);
-            IKConstraint.lockedBones.add(c.boneB);
+            for (const b of c.chain) IKConstraint.lockedBones.add(b);
         }
     }
 
     solve() {
         if (!this.enabled || this.destroyed) return;
         if (Bone.mode !== "pose") return;
-        if (!this.boneA.alive || !this.boneB.alive) return;
+        if (!this.chain.every((b) => b.alive)) return;
         if (!this.targetBone.alive || !this.poleBone.alive) return;
 
         const root = this.getChainRootWorld();
+
+        if (this.mid.length) {
+            // a long chain (tail, cape): reach for the target from the chain's setup shape, no pole
+            const chain = this.chain;
+            const start: number[] = [];
+            let prev = this.boneA.parent ? this.boneA.parent.angle : 0;
+            for (const b of chain) {
+                prev += b.rel;
+                start.push(prev);
+            }
+            const out = solveChain(
+                root.x,
+                root.y,
+                chain.map((b) => b.length),
+                start,
+                this.targetX,
+                this.targetY,
+            );
+            history.silent(() => {
+                let parentAngle = this.boneA.parent ? this.boneA.parent.angle : 0;
+                chain.forEach((b, i) => {
+                    b.poseRel = out[i] - parentAngle - b.rel;
+                    b.poseX = 0;
+                    b.poseY = 0;
+                    parentAngle = out[i];
+                });
+                (this.boneA.parent ? this.findRoot(this.boneA) : this.boneA).layout();
+            });
+            useObjectsStore.getState().bump();
+            return;
+        }
 
         const result = solve2BoneIK(
             root.x,

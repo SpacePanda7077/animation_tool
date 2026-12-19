@@ -81,8 +81,10 @@ export type ExportIK = {
     name: string;
     /** the upper bone (thigh / upper arm) */
     boneA: string;
-    /** the lower bone (shin / forearm); its parent is boneA */
+    /** the lower bone (shin / forearm); its parent is boneA. For a long chain: the tip bone */
     boneB: string;
+    /** a chain of more than two bones (tail, cape): every bone from boneA down to boneB, root first. Missing = two bones */
+    chain?: string[];
     /** which way the middle joint (knee / elbow) bends: the side of the root -> target line the pole was on, 1 or -1 */
     bend: 1 | -1;
     /** name of the target object in the editor ("Left leg target"); older files don't have it, then it is "<name> target" */

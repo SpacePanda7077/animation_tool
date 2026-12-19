@@ -142,9 +142,13 @@ export function encodeBinary(data: ExportData): Uint8Array {
     w.uv(ik.length);
     for (const c of ik) {
         w.s(c.name); w.u16(bi(c.boneA)); w.u16(bi(c.boneB));
-        w.u8((c.bend === -1 ? 1 : 0) | (c.target ? 2 : 0) | (c.pole ? 4 : 0));
+        w.u8((c.bend === -1 ? 1 : 0) | (c.target ? 2 : 0) | (c.pole ? 4 : 0) | (c.chain && c.chain.length > 2 ? 8 : 0));
         if (c.target) w.s(c.target);
         if (c.pole) w.s(c.pole);
+        if (c.chain && c.chain.length > 2) {
+            w.u8(c.chain.length);
+            for (const n of c.chain) w.u16(bi(n));
+        }
     }
 
     // points
@@ -372,6 +376,11 @@ export function decodeBinary(input: Uint8Array | ArrayBuffer): ExportData {
         const c: ExportIK = { name, boneA, boneB, bend: f & 1 ? -1 : 1 };
         if (f & 2) c.target = r.s();
         if (f & 4) c.pole = r.s();
+        if (f & 8) {
+            const n = r.u8();
+            c.chain = [];
+            for (let j = 0; j < n; j++) c.chain.push(bnames[r.u16()]);
+        }
         ik.push(c);
     }
 

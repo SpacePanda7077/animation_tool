@@ -458,6 +458,21 @@ function MeshEditPanel() {
                 </button>
                 <button
                     className={MESH_BUTTON}
+                    onClick={() =>
+                        target.inSetup(() => {
+                            // the selected bones, or the whole skeleton when none is selected
+                            const picked = [...Bone.selection];
+                            target.autoWeightsFromBones(
+                                picked.length ? picked : [...Bone.all],
+                            );
+                        })
+                    }
+                    title="Auto weights from the skeleton: binds the selected bones (all bones when none is selected) and weights every vertex to the closest ones, then smooths. Tweak with Paint / Smooth."
+                >
+                    Auto (skeleton)
+                </button>
+                <button
+                    className={MESH_BUTTON}
                     disabled={!bones}
                     onClick={() =>
                         target.inSetup(() => target.smoothAllWeights())
@@ -855,8 +870,38 @@ function Layers() {
 
     const dragNested = setup && dragging !== null && !isRoot(dragging);
 
+    // dragging an image onto a bone that is far up or down the list: the list scrolls when the pointer is near its
+    // top / bottom edge (dragover keeps firing, so it keeps going) and the mouse wheel scrolls it too
+    const rootEl = useRef<HTMLDivElement>(null);
+    const scroller = () =>
+        rootEl.current?.closest<HTMLElement>(".overflow-y-auto") ?? null;
+    const autoScroll = (e: React.DragEvent) => {
+        const sc = scroller();
+        if (!sc || !dragRef.current) return;
+        const box = sc.getBoundingClientRect();
+        const edge = Math.min(64, box.height / 3);
+        const top = e.clientY - box.top;
+        const bottom = box.bottom - e.clientY;
+        if (top < edge) sc.scrollTop -= Math.ceil(((edge - top) / edge) * 18);
+        else if (bottom < edge)
+            sc.scrollTop += Math.ceil(((edge - bottom) / edge) * 18);
+    };
+    useEffect(() => {
+        if (!dragging) return;
+        const onWheel = (e: WheelEvent) => {
+            const sc = scroller();
+            if (sc) sc.scrollTop += e.deltaY;
+        };
+        window.addEventListener("wheel", onWheel, { passive: true });
+        return () => window.removeEventListener("wheel", onWheel);
+    }, [dragging]);
+
     return (
-        <div className="flex flex-col gap-1 min-h-full">
+        <div
+            ref={rootEl}
+            onDragOver={autoScroll}
+            className="flex flex-col gap-1 min-h-full"
+        >
             <div className="text-xs text-[#878080] mb-1">
                 Bones are always in front. Rectangles and sprites: top = front,
                 drag to reorder. In setup mode, drop a bone, rectangle or sprite
@@ -928,6 +973,12 @@ function Properties() {
                     <Group label="Chain">
                         <Info label="Upper bone" value={ik.boneA.name} />
                         <Info label="Lower bone" value={ik.boneB.name} />
+                        {ik.mid.length > 0 && (
+                            <Info
+                                label="Chain"
+                                value={`${ik.chain.length} bones (tail / cape style, the pole is not used)`}
+                            />
+                        )}
                     </Group>
                     <label className="flex items-center gap-2 text-xs text-white select-none">
                         <input
@@ -1087,21 +1138,21 @@ function Properties() {
                     {b.parent && (
                         <div className="col-span-2 flex gap-2">
                             <button
-                                disabled={!b.canDisconnectKeepOffset}
+                                disabled={Bone.keepOffsetTargets(b).length === 0}
                                 className="flex-1 text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
                                 title={
                                     !b.connected
                                         ? "Already an offset bone (not glued to the parent's tip)"
-                                        : b.canDisconnectKeepOffset
+                                        : Bone.keepOffsetTargets(b).length
                                           ? "Unglue from the parent's tip but keep the parent. The bone stays where it is and can be moved freely (Ctrl+Z to undo)"
                                           : "Not available here (pose mode, or this is the lower bone of an IK chain)"
                                 }
                                 onClick={() => {
-                                    if (b.disconnectKeepOffset())
+                                    if (Bone.keepOffsetSelected(b) > 0)
                                         useObjectsStore.getState().bump();
                                 }}
                             >
-                                Keep offset
+                                Keep offset{Bone.keepOffsetTargets(b).length > 1 ? ` (${Bone.keepOffsetTargets(b).length})` : ""}
                             </button>
                             <button
                                 disabled={posing}

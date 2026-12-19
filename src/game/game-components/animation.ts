@@ -179,13 +179,9 @@ function looksMirrored(src: Bone, dst: Bone): boolean {
     const same = Math.abs(wrapPi(b - a)) < 0.3;
     const mirror = Math.abs(wrapPi(b + a - Math.PI)) < 0.3;
     if (mirror !== same) return mirror;
-    // vertical bones fit both: decide by which side of the symmetry line they stand on
-    let root: Bone = src;
-    while (root.parent) root = root.parent;
-    const axis = Bone.symmetryAxis ?? root.baseX;
-    const dx = src.pivot.x - axis;
-    const dy = dst.pivot.x - axis;
-    return Math.abs(dx) > 3 && Math.abs(dy) > 3 && dx * dy < 0;
+    // both fit (vertical bones, e.g. legs): a side-on character has them side by side, so a walk / run cycle must
+    // be SWAPPED (left does the right pose), never mirrored. Front-on rigs: pick Mirror in the flip dropdown.
+    return false;
 }
 type ClipKey = {
     boneId: string;
@@ -808,11 +804,10 @@ class Animation {
             if (
                 c !== picked &&
                 !IKConstraint.group.has(c) &&
-                !Bone.selection.has(c.boneA) &&
-                !Bone.selection.has(c.boneB)
+                !c.chain.some((q) => Bone.selection.has(q))
             )
                 continue;
-            for (const b of [c.targetBone, c.poleBone, c.boneA, c.boneB]) {
+            for (const b of [c.targetBone, c.poleBone, ...c.chain]) {
                 if (!b.alive || Bone.selection.has(b)) continue;
                 const ob = tracks[b.id] ?? [];
                 tracks[b.id] = putKey(ob, {
@@ -897,7 +892,7 @@ class Animation {
         const frame = Math.round(st.frame);
         const ids = [...Bone.selection].map((b) => keyId(b.id, frame));
         for (const c of IKConstraint.all)
-            if (Bone.selection.has(c.boneA) || Bone.selection.has(c.boneB))
+            if (c.chain.some((q) => Bone.selection.has(q)))
                 ids.push(keyId(c.targetBone.id, frame), keyId(c.poleBone.id, frame));
         this.removeKeys(new Set(ids));
     }
@@ -1019,7 +1014,7 @@ class Animation {
                   .objects.filter((o): o is Bone => o instanceof Bone);
         // the target / pole bones of every IK whose chain is picked go along (they are what places the limbs)
         for (const ik of IKConstraint.all)
-            if (Bone.selection.has(ik.boneA) || Bone.selection.has(ik.boneB))
+            if (ik.chain.some((q) => Bone.selection.has(q)))
                 for (const m of [ik.targetBone, ik.poleBone])
                     if (!bones.includes(m)) bones.push(m);
         for (const b of bones) {
@@ -1084,6 +1079,7 @@ class Animation {
         const unpaired: string[] = [];
         // Auto: mirror the whole paste (the bones on the centre line too) when the pairs are set up as mirror images
         let autoMirror = false;
+        let autoInfo = "";
         if (flip && st.flipMode === "auto") {
             let pairs = 0;
             let mirrored = 0;
@@ -1095,6 +1091,7 @@ class Animation {
                 if (looksMirrored(src, dst)) mirrored++;
             }
             autoMirror = pairs > 0 && mirrored * 2 >= pairs;
+            autoInfo = ` (Auto: ${mirrored}/${pairs} pairs look mirrored, so it ${autoMirror ? "mirrored" : "swapped without mirroring"}. Wrong? Pick Mirror or Swap in the flip dropdown.)`;
         }
         for (const c of clip.keys) {
             const reg = this.builder.registry.get(c.boneId);
@@ -1111,13 +1108,10 @@ class Animation {
             let { rot, x, y } = c;
             // mirror: the target does the mirror image (turns the other way). A child's x runs along its parent,
             // so only y flips; a root's x is across the world, so x flips.
-            const linked =
-                flip &&
-                reg instanceof Bone &&
-                reg.mirror === target.id;
+            // Swap really means swap: a Symmetrize partner is NOT mirrored by default (that made run / walk cycles
+            // do the opposite pose). Only Mirror mode, or Auto when the setup is a mirror image, flips the values.
             const mirrorIt =
-                flip &&
-                (linked || st.flipMode === "mirror" || autoMirror);
+                flip && (st.flipMode === "mirror" || autoMirror);
             if (mirrorIt) {
                 rot = -rot;
                 if (target.parent) y = -y;
@@ -1142,7 +1136,7 @@ class Animation {
                     ? `Flip paste: no opposite-side bones found. Name bones with L/R or Left/Right (e.g. "Arm L" / "Arm R").`
                     : unpaired.length
                       ? `Flip paste: ${unpaired.join(", ")} has no opposite bone, pasted onto itself.`
-                      : "");
+                      : autoInfo ? `Flip paste${autoInfo}` : "");
             useAnimationStore.setState({ notice: msg });
             if (msg)
                 setTimeout(

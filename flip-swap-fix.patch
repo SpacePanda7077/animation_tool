@@ -1,0 +1,19 @@
+--- a/src/game/game-components/animation.ts	2026-12-19 11:38:26.890892225 +0100
++++ b/src/game/game-components/animation.ts	2026-12-19 11:38:26.892102214 +0100
+@@ -1107,13 +1107,10 @@
+             let { rot, x, y } = c;
+             // mirror: the target does the mirror image (turns the other way). A child's x runs along its parent,
+             // so only y flips; a root's x is across the world, so x flips.
+-            const linked =
+-                flip &&
+-                reg instanceof Bone &&
+-                reg.mirror === target.id;
++            // Swap really means swap: a Symmetrize partner is NOT mirrored by default (that made run / walk cycles
++            // do the opposite pose). Only Mirror mode, or Auto when the setup is a mirror image, flips the values.
+             const mirrorIt =
+-                flip &&
+-                (linked || st.flipMode === "mirror" || autoMirror);
++                flip && (st.flipMode === "mirror" || autoMirror);
+             if (mirrorIt) {
+                 rot = -rot;
+                 if (target.parent) y = -y;

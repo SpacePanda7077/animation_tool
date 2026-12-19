@@ -205,21 +205,20 @@ export class Game extends Scene {
         // like Blender: select the two bones of the chain, press IK, then click the target (and a pole) bone
         EventBus.on("add-ik", () => {
             const sel = [...Bone.selection].filter((b) => b.alive && !b.ikRole);
-            if (sel.length !== 2) {
+            if (sel.length < 2) {
                 useIkPickStore
                     .getState()
-                    .fail("Select two bones first: an upper bone and its child (e.g. thigh and shin), then press IK.");
+                    .fail("Select the first and the last bone of the chain (a thigh and shin, or the first and last bone of a tail), then press IK.");
                 return;
             }
-            let [upper, lower] = sel;
-            if (upper.parent === lower) [upper, lower] = [lower, upper];
-            if (lower.parent !== upper) {
+            const chain = IKConstraint.chainOf(sel);
+            if (!chain) {
                 useIkPickStore
                     .getState()
-                    .fail("The two bones must be a parent and its child (the second bone directly under the first).");
+                    .fail("The selected bones must lie on one chain: each one a child of the one before (the bones in between are included).");
                 return;
             }
-            useIkPickStore.getState().start(upper, lower);
+            useIkPickStore.getState().start(chain[0], chain[chain.length - 1]);
         });
         ikPickHooks.confirm = () => {
             const s = useIkPickStore.getState();
@@ -235,7 +234,7 @@ export class Game extends Scene {
                 Bone.setSelection([ik.targetBone]);
                 useObjectsStore.getState().bump();
             } else {
-                useIkPickStore.getState().fail("An IK already exists on these two bones.");
+                useIkPickStore.getState().fail("An IK already exists on this chain.");
             }
         };
         this.input.keyboard?.on("keydown", (e: KeyboardEvent) => {

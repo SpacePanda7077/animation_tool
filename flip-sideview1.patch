@@ -1,0 +1,21 @@
+diff --git a/src/game/game-components/animation.ts b/src/game/game-components/animation.ts
+index 5739931..0e82227 100644
+--- a/src/game/game-components/animation.ts
++++ b/src/game/game-components/animation.ts
+@@ -179,13 +179,9 @@ function looksMirrored(src: Bone, dst: Bone): boolean {
+     const same = Math.abs(wrapPi(b - a)) < 0.3;
+     const mirror = Math.abs(wrapPi(b + a - Math.PI)) < 0.3;
+     if (mirror !== same) return mirror;
+-    // vertical bones fit both: decide by which side of the symmetry line they stand on
+-    let root: Bone = src;
+-    while (root.parent) root = root.parent;
+-    const axis = Bone.symmetryAxis ?? root.baseX;
+-    const dx = src.pivot.x - axis;
+-    const dy = dst.pivot.x - axis;
+-    return Math.abs(dx) > 3 && Math.abs(dy) > 3 && dx * dy < 0;
++    // both fit (vertical bones, e.g. legs): a side-on character has them side by side, so a walk / run cycle must
++    // be SWAPPED (left does the right pose), never mirrored. Front-on rigs: pick Mirror in the flip dropdown.
++    return false;
+ }
+ type ClipKey = {
+     boneId: string;

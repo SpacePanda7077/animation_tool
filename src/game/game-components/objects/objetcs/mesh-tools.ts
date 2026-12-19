@@ -183,6 +183,7 @@ const isLine = (segs: BoneSegment[]) =>
 export function distanceWeights(
     points: P[],
     segs: BoneSegment[],
+    power = 4,
 ): Weight[][] {
     return points.map((p) => {
         const d = segs.map((s) =>
@@ -192,7 +193,7 @@ export function distanceWeights(
         return normalizeWeights(
             segs.map((s, i) => ({
                 boneId: s.id,
-                weight: Math.pow(min / Math.max(1, d[i]), 4),
+                weight: Math.pow(min / Math.max(1, d[i]), power),
             })),
         );
     });

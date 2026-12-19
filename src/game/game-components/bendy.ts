@@ -19,7 +19,7 @@ export function canResegment(chain: Bone[]): boolean {
             return false;
     }
     return !IKConstraint.all.some(
-        (c) => set.has(c.boneA) || set.has(c.boneB),
+        (c) => c.chain.some((q) => set.has(q)),
     );
 }
 

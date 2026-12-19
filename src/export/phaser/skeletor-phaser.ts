@@ -379,7 +379,11 @@ function rigOf(data: ExportData): Rig {
     for (const c of data.ik ?? []) {
         const a = index.get(c.boneA);
         const b = index.get(c.boneB);
-        if (a === undefined || b === undefined || parent[b] !== a) {
+        // the lower bone has to be below the upper one (a long chain: a tail, a cape, any number of bones between)
+        let below = false;
+        if (a !== undefined && b !== undefined)
+            for (let q = parent[b]; q >= 0; q = parent[q]) if (q === a) below = true;
+        if (a === undefined || b === undefined || !below) {
             console.warn(
                 `[skeletor] IK "${c.name}" needs two bones where the second is a child of the first, skipping it`,
             );

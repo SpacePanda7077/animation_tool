@@ -1045,7 +1045,7 @@ export class Bone {
      */
     get canDisconnectKeepOffset(): boolean {
         if (this.posing || !this.parent || !this.connected) return false;
-        return !IKConstraint.all.some((ik) => ik.boneB === this);
+        return !IKConstraint.all.some((ik) => ik.chain.slice(1).includes(this));
     }
 
     /**
@@ -1066,6 +1066,20 @@ export class Bone {
         this.layout(); // pivot stays where it is; children follow
         Bone.onStructureChange?.();
         return true;
+    }
+
+    /** every selected bone that can (plus `extra`, the one shown in the inspector) */
+    static keepOffsetTargets(extra?: Bone): Bone[] {
+        const set = new Set<Bone>(Bone.selection);
+        if (extra) set.add(extra);
+        return [...set].filter((b) => b.canDisconnectKeepOffset);
+    }
+
+    /** Keep offset for all selected bones at once; returns how many changed. Every bone stays where it is. */
+    static keepOffsetSelected(extra?: Bone): number {
+        const list = Bone.keepOffsetTargets(extra);
+        for (const b of list) b.disconnectKeepOffset();
+        return list.length;
     }
 
     /** Cut this bone (and its own children) out of the hierarchy so it becomes the root of its own. */

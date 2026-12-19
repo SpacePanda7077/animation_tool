@@ -464,7 +464,7 @@ export function buildExport(options: ExportOptions): ExportResult {
 
     // ---------- IK (the game drives these from code; animations don't key them) ----------
     const liveIK = IKConstraint.all.filter(
-        (c) => boneNames.has(c.boneA) && boneNames.has(c.boneB),
+        (c) => c.chain.every((b) => boneNames.has(b)),
     );
     const ikNames = uniqueNames(
         liveIK.map((c) => c.name),
@@ -486,6 +486,9 @@ export function buildExport(options: ExportOptions): ExportResult {
         boneA: boneNames.get(c.boneA)!,
         boneB: boneNames.get(c.boneB)!,
         bend: c.bendSign(),
+        ...(c.chain.length > 2
+            ? { chain: c.chain.map((b) => boneNames.get(b)!) }
+            : {}),
         target: targetNames[i],
         pole: poleNames[i],
     }));

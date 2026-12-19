@@ -1136,6 +1136,44 @@ export class Mesh extends Rect {
         this.onChange?.(this);
     }
 
+    /**
+     * Auto weights from the skeleton: bind to `bones` (any bones, not just one chain) and give every vertex the
+     * bones it sits closest to. `sharp` = how fast a bone's pull fades with distance (higher = harder edges),
+     * `passes` = extra smoothing over the triangles. The result counts as hand-made, so it is kept as it is.
+     * Returns how many bones were used.
+     */
+    autoWeightsFromBones(bones: Bone[], sharp = 3, passes = 2): number {
+        if (this.locked || Bone.mode !== "setup") return 0;
+        const depth = (b: Bone): number => (b.parent ? 1 + depth(b.parent) : 0);
+        const live = bones
+            .filter((b) => b.alive && !b.ikRole)
+            .sort((a, b) => depth(a) - depth(b));
+        if (!live.length) return 0;
+        this.boneIds = live.map((b) => b.id);
+        const segs = live.map((b) => ({
+            id: b.id,
+            ax: b.pivot.x,
+            ay: b.pivot.y,
+            bx: b.poll.x,
+            by: b.poll.y,
+        }));
+        const points = this.vertices.map((v) => this.rigidPoint(v));
+        const w = distanceWeights(points, segs, sharp);
+        this.vertices.forEach((v, i) => (v.weights = w[i]));
+        for (let i = 0; i < passes; i++) {
+            const next = smoothWeights(
+                this.vertices.map((v) => v.weights),
+                this.indices,
+            );
+            this.vertices.forEach((v, j) => (v.weights = next[j]));
+        }
+        this.manual = true;
+        this.smooth = false;
+        this.syncMesh();
+        this.onChange?.(this);
+        return live.length;
+    }
+
     smoothAllWeights() {
         if (this.locked || !this.hasWeights) return;
         const next = smoothWeights(
