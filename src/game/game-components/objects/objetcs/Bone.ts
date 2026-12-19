@@ -196,9 +196,13 @@ export class Bone {
     /** "L" / "R" from the name ("Arm L", "hand.R", "LeftLeg", "right_leg"), null for centre bones */
     get side(): "L" | "R" | null {
         const n = this.name;
-        const m = /(^|[\s_.\-])(left|right|l|r)(?=$|[\s_.\-])/i.exec(n) ?? /(Left|Right)(?=[A-Z0-9]|$)/.exec(n);
+        const m =
+            /(^|[\s_.\-])(left|right|l|r)(?=$|[\s_.\-])/i.exec(n) ??
+            /(Left|Right)(?=[A-Z0-9]|$)/.exec(n);
         if (!m) return null;
-        return m[m.length === 3 ? 2 : 1].toLowerCase().startsWith("l") ? "L" : "R";
+        return m[m.length === 3 ? 2 : 1].toLowerCase().startsWith("l")
+            ? "L"
+            : "R";
     }
 
     /** the colour the bone is drawn with (its own, else by side, else neutral white) */
@@ -206,7 +210,11 @@ export class Bone {
         if (this.color !== null) return this.color;
         if (!Bone.sideColors) return 0xffffff;
         const s = this.side;
-        return s === "L" ? Bone.COLOR_LEFT : s === "R" ? Bone.COLOR_RIGHT : Bone.COLOR_CENTER;
+        return s === "L"
+            ? Bone.COLOR_LEFT
+            : s === "R"
+              ? Bone.COLOR_RIGHT
+              : Bone.COLOR_CENTER;
     }
 
     setColor(c: number | null) {
@@ -256,7 +264,8 @@ export class Bone {
         this.pivot.on(
             "drag",
             (p: Input.Pointer, rawX: number, rawY: number) => {
-                if (Bone.modal || !this.isSelected || !this.canMovePivot) return;
+                if (Bone.modal || !this.isSelected || !this.canMovePivot)
+                    return;
                 // IK-driven bones cannot be moved manually in pose mode
                 if (this.posing && IKConstraint.isLocked(this)) return;
                 const { x, y } = Bone.snapPoint(rawX, rawY, p);
@@ -577,7 +586,6 @@ export class Bone {
         return out;
     }
 
-
     createChild() {
         return new Bone(
             this.scene,
@@ -732,7 +740,9 @@ export class Bone {
                 const c = Math.cos(a);
                 const s = Math.sin(a);
                 this.points = this.points.map((q, k) =>
-                    k === i ? { ...q, x: dx * c + dy * s, y: -dx * s + dy * c } : q,
+                    k === i
+                        ? { ...q, x: dx * c + dy * s, y: -dx * s + dy * c }
+                        : q,
                 );
                 this.drawBone();
                 Bone.onChange?.(this);
@@ -1029,6 +1039,35 @@ export class Bone {
         for (const b of Bone.selection) b.disconnect();
     }
 
+    /**
+     * Can this bone be un-glued from its parent's tip? (setup mode, connected child, and not the lower bone of an
+     * IK chain: that one has to stay at the tip of the upper bone.)
+     */
+    get canDisconnectKeepOffset(): boolean {
+        if (this.posing || !this.parent || !this.connected) return false;
+        return !IKConstraint.all.some((ik) => ik.boneB === this);
+    }
+
+    /**
+     * Button: stop being glued to the parent's tip but KEEP THE PARENT. The bone stays exactly where it is;
+     * the distance from the parent's pivot is stored as its offset, so it can be moved by hand from now on.
+     */
+    disconnectKeepOffset(): boolean {
+        const p = this.parent;
+        if (!p || !this.canDisconnectKeepOffset) return false;
+        const worldAngle = this.angle;
+        const pa = p.angle;
+        const dx = this.pivot.x - p.pivot.x;
+        const dy = this.pivot.y - p.pivot.y;
+        this.connected = false;
+        this.offX = dx * Math.cos(pa) + dy * Math.sin(pa);
+        this.offY = -dx * Math.sin(pa) + dy * Math.cos(pa);
+        this.angle = worldAngle; // same world angle as before
+        this.layout(); // pivot stays where it is; children follow
+        Bone.onStructureChange?.();
+        return true;
+    }
+
     /** Cut this bone (and its own children) out of the hierarchy so it becomes the root of its own. */
     disconnect() {
         const p = this.parent;
@@ -1130,7 +1169,10 @@ export class Bone {
             const r = 7 * Bone.ui;
             const x = this.pivot.x;
             const y = this.pivot.y;
-            this.graphics.fillStyle(this.displayColor, this.isSelected ? 1 : 0.85);
+            this.graphics.fillStyle(
+                this.displayColor,
+                this.isSelected ? 1 : 0.85,
+            );
             if (this.ikRole === "target") this.graphics.fillCircle(x, y, r);
             else
                 this.graphics.fillPoints(
@@ -1158,7 +1200,7 @@ export class Bone {
                     true,
                 );
         } else {
-        // Blender-style octahedral bone: a thin diamond, widest a little way out from the pivot
+            // Blender-style octahedral bone: a thin diamond, widest a little way out from the pivot
             const px = this.pivot.x;
             const py = this.pivot.y;
             const dx = this.poll.x - px;

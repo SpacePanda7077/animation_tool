@@ -1,0 +1,76 @@
+--- a/src/game/game-components/objects/objetcs/Bone.ts	2026-12-19 01:51:24.000000000 +0000
++++ b/src/game/game-components/objects/objetcs/Bone.ts	2026-12-19 01:56:41.580456775 +0000
+@@ -1029,6 +1029,35 @@
+         for (const b of Bone.selection) b.disconnect();
+     }
+ 
++    /**
++     * Can this bone be un-glued from its parent's tip? (setup mode, connected child, and not the lower bone of an
++     * IK chain: that one has to stay at the tip of the upper bone.)
++     */
++    get canDisconnectKeepOffset(): boolean {
++        if (this.posing || !this.parent || !this.connected) return false;
++        return !IKConstraint.all.some((ik) => ik.boneB === this);
++    }
++
++    /**
++     * Button: stop being glued to the parent's tip but KEEP THE PARENT. The bone stays exactly where it is;
++     * the distance from the parent's pivot is stored as its offset, so it can be moved by hand from now on.
++     */
++    disconnectKeepOffset(): boolean {
++        const p = this.parent;
++        if (!p || !this.canDisconnectKeepOffset) return false;
++        const worldAngle = this.angle;
++        const pa = p.angle;
++        const dx = this.pivot.x - p.pivot.x;
++        const dy = this.pivot.y - p.pivot.y;
++        this.connected = false;
++        this.offX = dx * Math.cos(pa) + dy * Math.sin(pa);
++        this.offY = -dx * Math.sin(pa) + dy * Math.cos(pa);
++        this.angle = worldAngle; // same world angle as before
++        this.layout(); // pivot stays where it is; children follow
++        Bone.onStructureChange?.();
++        return true;
++    }
++
+     /** Cut this bone (and its own children) out of the hierarchy so it becomes the root of its own. */
+     disconnect() {
+         const p = this.parent;
+--- a/src/components/tab/Inspector.tsx	2026-12-19 01:51:24.000000000 +0000
++++ b/src/components/tab/Inspector.tsx	2026-12-19 02:00:36.329516453 +0000
+@@ -1065,6 +1065,35 @@
+                                 : "-"
+                         }
+                     />
++                    {b.parent && (
++                        <div className="col-span-2 flex gap-2">
++                            <button
++                                disabled={!b.canDisconnectKeepOffset}
++                                className="flex-1 text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
++                                title={
++                                    !b.connected
++                                        ? "Already an offset bone (not glued to the parent's tip)"
++                                        : b.canDisconnectKeepOffset
++                                          ? "Unglue from the parent's tip but keep the parent. The bone stays where it is and can be moved freely (Ctrl+Z to undo)"
++                                          : "Not available here (pose mode, or this is the lower bone of an IK chain)"
++                                }
++                                onClick={() => {
++                                    if (b.disconnectKeepOffset())
++                                        useObjectsStore.getState().bump();
++                                }}
++                            >
++                                Keep offset
++                            </button>
++                            <button
++                                disabled={posing}
++                                className="flex-1 text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
++                                title="Cut this bone (and its children) away from its parent. It stays where it is and becomes a root bone (Ctrl+D, Ctrl+Z to undo)"
++                                onClick={() => unparent(b)}
++                            >
++                                Disconnect
++                            </button>
++                        </div>
++                    )}
+                     <Info
+                         label="Child bones"
+                         value={String(b.children.length)}

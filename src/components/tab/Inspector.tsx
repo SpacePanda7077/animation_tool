@@ -7,11 +7,11 @@ import { deleteObject } from "../../game/game-components/objects/delete";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { IKConstraint } from "../../game/game-components/ik";
 import { EventBus } from "../../game/EventBus";
-import { animation, useAnimationStore } from "../../game/game-components/animation";
 import {
-    useMeshEditStore,
-    type MeshTool,
-} from "../../store/mesh-edit-store";
+    animation,
+    useAnimationStore,
+} from "../../game/game-components/animation";
+import { useMeshEditStore, type MeshTool } from "../../store/mesh-edit-store";
 import {
     boneColor,
     cssColor,
@@ -99,7 +99,11 @@ export default function Inspector() {
                                 e.currentTarget.setPointerCapture(e.pointerId);
                             }}
                             onPointerMove={(e) => {
-                                if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                                if (
+                                    !e.currentTarget.hasPointerCapture(
+                                        e.pointerId,
+                                    )
+                                )
                                     return;
                                 const h = box.current?.clientHeight || 1;
                                 layout.set({
@@ -113,7 +117,8 @@ export default function Inspector() {
                         />
                         <div
                             style={{ flex: `${1 - inspectorSplit} 1 0` }}
-                            className="min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
+                            className="min-h-0 overflow-y-auto p-3 flex flex-col gap-3"
+                        >
                             <BendyPanel />
                             <Properties />
                         </div>
@@ -139,8 +144,7 @@ function MeshTab() {
     useObjectsStore((s) => s.version);
 
     if (editing) return <MeshEditPanel />;
-    if (selected instanceof Mesh)
-        return <MeshOptions mesh={selected} />;
+    if (selected instanceof Mesh) return <MeshOptions mesh={selected} />;
 
     const meshes = objects.filter(
         (o): o is Mesh => o instanceof Mesh && o.alive,
@@ -278,8 +282,8 @@ function BendyPanel() {
                 onCommit={(v) => setSegments(v)}
             />
             <div className="text-[11px] text-[#878080]">
-                Hold Ctrl to snap points to the grid. Every segment is a
-                normal bone: rotate them in pose mode and the chain bends.
+                Hold Ctrl to snap points to the grid. Every segment is a normal
+                bone: rotate them in pose mode and the chain bends.
             </div>
         </div>
     );
@@ -569,8 +573,8 @@ function MeshEditPanel() {
                 />
             </label>
             <div className="text-[11px] text-[#878080]">
-                {target.vertices.length} vertices ({target.outline.length} on the
-                outline), {target.indices.length / 3} triangles
+                {target.vertices.length} vertices ({target.outline.length} on
+                the outline), {target.indices.length / 3} triangles
             </div>
             {notice && <div className="text-[11px] text-white">{notice}</div>}
         </div>
@@ -817,12 +821,18 @@ function Layers() {
             <span className="flex-1 truncate">{label}</span>
             {eye && (
                 <button
-                    title={eye.hidden ? "Show in the editor" : "Hide in the editor"}
+                    title={
+                        eye.hidden ? "Show in the editor" : "Hide in the editor"
+                    }
                     onClick={(e) => {
                         e.stopPropagation();
                         eye.toggle();
                     }}
-                    className={eye.hidden ? "opacity-40 hover:opacity-100" : "opacity-80 hover:opacity-100"}
+                    className={
+                        eye.hidden
+                            ? "opacity-40 hover:opacity-100"
+                            : "opacity-80 hover:opacity-100"
+                    }
                 >
                     {eye.hidden ? "🚫" : "👁"}
                 </button>
@@ -965,10 +975,13 @@ function Properties() {
                             type="color"
                             key={b.id + String(b.color)}
                             defaultValue={
-                                "#" + b.displayColor.toString(16).padStart(6, "0")
+                                "#" +
+                                b.displayColor.toString(16).padStart(6, "0")
                             }
                             onChange={(e) =>
-                                b.setColor(parseInt(e.target.value.slice(1), 16))
+                                b.setColor(
+                                    parseInt(e.target.value.slice(1), 16),
+                                )
                             }
                             className="w-8 h-6 bg-transparent border border-[#5a5555] rounded"
                         />
@@ -980,7 +993,13 @@ function Properties() {
                         >
                             Auto
                         </button>
-                        <span>{b.color === null ? (b.side ? `auto (${b.side})` : "auto (centre)") : "custom"}</span>
+                        <span>
+                            {b.color === null
+                                ? b.side
+                                    ? `auto (${b.side})`
+                                    : "auto (centre)"
+                                : "custom"}
+                        </span>
                     </div>
                 </Group>
 
@@ -1065,6 +1084,35 @@ function Properties() {
                                 : "-"
                         }
                     />
+                    {b.parent && (
+                        <div className="col-span-2 flex gap-2">
+                            <button
+                                disabled={!b.canDisconnectKeepOffset}
+                                className="flex-1 text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+                                title={
+                                    !b.connected
+                                        ? "Already an offset bone (not glued to the parent's tip)"
+                                        : b.canDisconnectKeepOffset
+                                          ? "Unglue from the parent's tip but keep the parent. The bone stays where it is and can be moved freely (Ctrl+Z to undo)"
+                                          : "Not available here (pose mode, or this is the lower bone of an IK chain)"
+                                }
+                                onClick={() => {
+                                    if (b.disconnectKeepOffset())
+                                        useObjectsStore.getState().bump();
+                                }}
+                            >
+                                Keep offset
+                            </button>
+                            <button
+                                disabled={posing}
+                                className="flex-1 text-xs rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-2 py-1 disabled:opacity-40"
+                                title="Cut this bone (and its children) away from its parent. It stays where it is and becomes a root bone (Ctrl+D, Ctrl+Z to undo)"
+                                onClick={() => unparent(b)}
+                            >
+                                Disconnect
+                            </button>
+                        </div>
+                    )}
                     <Info
                         label="Child bones"
                         value={String(b.children.length)}
@@ -1275,7 +1323,9 @@ function BindToChain({ mesh }: { mesh: Mesh }) {
         Bone.active && Bone.active.alive
             ? Bone.chainOf(Bone.active)[0].id
             : (chains[0]?.[0].id ?? "");
-    const chosen = chains.find((c) => c[0].id === pick) ?? chains.find((c) => c[0].id === fallback);
+    const chosen =
+        chains.find((c) => c[0].id === pick) ??
+        chains.find((c) => c[0].id === fallback);
 
     return (
         <>
@@ -1287,10 +1337,13 @@ function BindToChain({ mesh }: { mesh: Mesh }) {
                     onChange={(e) => setPick(e.target.value)}
                     className="rounded bg-[#4c4747] text-white px-1 py-1"
                 >
-                    {chains.length === 0 && <option value="">no bones yet</option>}
+                    {chains.length === 0 && (
+                        <option value="">no bones yet</option>
+                    )}
                     {chains.map((c) => (
                         <option key={c[0].id} value={c[0].id}>
-                            {c[0].name} ({c.length} segment{c.length === 1 ? "" : "s"})
+                            {c[0].name} ({c.length} segment
+                            {c.length === 1 ? "" : "s"})
                         </option>
                     ))}
                 </select>
@@ -1351,15 +1404,21 @@ function LookGroup({ r }: { r: Rect }) {
     const pictures = [
         ...new Set(
             objects
-                .filter((o): o is Sprite | Mesh => o instanceof Sprite || o instanceof Mesh)
+                .filter(
+                    (o): o is Sprite | Mesh =>
+                        o instanceof Sprite || o instanceof Mesh,
+                )
                 .map((o) => o.textureKey),
         ),
     ];
-    const set = (patch: Parameters<typeof animation.setLook>[1]) => animation.setLook(r.id, patch);
+    const set = (patch: Parameters<typeof animation.setLook>[1]) =>
+        animation.setLook(r.id, patch);
     return (
         <div className="flex flex-col gap-1 border border-[#5a5555] rounded p-2">
             <div className="text-[11px] uppercase tracking-wide text-[#ff9800] flex items-center justify-between">
-                <span>Look (smear / flash) {keyed ? `· ${keyed} keys` : ""}</span>
+                <span>
+                    Look (smear / flash) {keyed ? `· ${keyed} keys` : ""}
+                </span>
                 {keyed > 0 && (
                     <button
                         className="normal-case text-[11px] rounded bg-[#4c4747] hover:bg-[#5d5757] text-white px-1.5"
@@ -1370,10 +1429,30 @@ function LookGroup({ r }: { r: Rect }) {
                 )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-                <NumberField label="Stretch X" value={look.sx} onCommit={(v) => set({ sx: Math.max(0.01, v) })} />
-                <NumberField label="Stretch Y" value={look.sy} onCommit={(v) => set({ sy: Math.max(0.01, v) })} />
-                <NumberField label="Opacity 0-1" value={look.alpha} onCommit={(v) => set({ alpha: Math.min(1, Math.max(0, v)) })} />
-                <NumberField label="Flash 0-1" value={look.flash} onCommit={(v) => set({ flash: Math.min(1, Math.max(0, v)) })} />
+                <NumberField
+                    label="Stretch X"
+                    value={look.sx}
+                    onCommit={(v) => set({ sx: Math.max(0.01, v) })}
+                />
+                <NumberField
+                    label="Stretch Y"
+                    value={look.sy}
+                    onCommit={(v) => set({ sy: Math.max(0.01, v) })}
+                />
+                <NumberField
+                    label="Opacity 0-1"
+                    value={look.alpha}
+                    onCommit={(v) =>
+                        set({ alpha: Math.min(1, Math.max(0, v)) })
+                    }
+                />
+                <NumberField
+                    label="Flash 0-1"
+                    value={look.flash}
+                    onCommit={(v) =>
+                        set({ flash: Math.min(1, Math.max(0, v)) })
+                    }
+                />
             </div>
             <label className="flex items-center gap-2 text-xs text-[#b5b0b0]">
                 Flash colour
@@ -1402,8 +1481,10 @@ function LookGroup({ r }: { r: Rect }) {
                 </label>
             )}
             <div className="text-[10px] text-[#878080]">
-                Stretch is along the part's own axes, around its centre. Each change keys the current frame; the
-                Preview panel and the exports show it (the editor view shows opacity, flash and stretch of sprites).
+                Stretch is along the part's own axes, around its centre. Each
+                change keys the current frame; the Preview panel and the exports
+                show it (the editor view shows opacity, flash and stretch of
+                sprites).
             </div>
         </div>
     );
