@@ -267,11 +267,11 @@ export default function Tab() {
                         effects
                     </button>
                     <button
-                        title="Combine animations into sequences (like Blender's NLA): strips on tracks, blending, speed, loops"
+                        title="Movie: put several saved characters on one stage, combine their animations, add a camera and background, and render a video"
                         onClick={() => useNlaStore.getState().setOpen(true)}
                         className={addClass(true)}
                     >
-                        sequence
+                        movie
                     </button>
                     {(!setup || split) && (
                         <button

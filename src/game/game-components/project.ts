@@ -16,6 +16,8 @@ import {
 import { IKConstraint, addIKFromSelection, type IKState } from "./ik";
 import { useEffectsStore } from "../../store/effects-store";
 import type { EffectDef } from "../../effects/effect";
+import { buildExport } from "../../export/export-animation";
+import type { ExportData } from "../../export/format";
 import { useNlaStore } from "../../store/nla-store";
 import type { Sequence } from "./nla";
 import { history } from "./history";
@@ -59,6 +61,11 @@ export type ProjectDocument = {
     effects?: EffectDef[];
     /** NLA sequences (older projects: missing) */
     sequences?: Sequence[];
+    /**
+     * The character as a game export holds it (bones, parts, every animation), so a movie can import this file as a
+     * character without opening it. The pictures are in `textures`. Older projects: missing (open and save them again).
+     */
+    pack?: ExportData;
     /** embedded textures: Phaser key -> data URL */
     textures: Record<string, string>;
 };
@@ -129,6 +136,14 @@ export function buildProject(
         }
     }
 
+    let pack: ExportData | undefined;
+    try {
+        pack = JSON.parse(buildExport({ bake: false }).json) as ExportData;
+        delete pack.images;
+    } catch (e) {
+        console.warn("[project] could not write the character pack", e);
+    }
+
     return {
         format: "animation_tool_project",
         version: 1,
@@ -143,8 +158,33 @@ export function buildProject(
         ik: IKConstraint.all.map((c) => c.snapshot()),
         effects: useEffectsStore.getState().effects.map((e) => ({ ...e })),
         sequences: JSON.parse(JSON.stringify(useNlaStore.getState().sequences)),
+        ...(pack ? { pack } : {}),
         textures,
     };
+}
+
+/** Read a saved project as a character for a movie: its pack with the pictures put back in. */
+export async function readCharacterFile(
+    file: File,
+): Promise<{ ok: true; name: string; pack: ExportData } | { ok: false; message: string }> {
+    try {
+        const doc = JSON.parse(await file.text()) as ProjectDocument;
+        if (doc.format !== "animation_tool_project")
+            return { ok: false, message: "That is not a saved project file." };
+        if (!doc.pack?.bones?.length)
+            return {
+                ok: false,
+                message:
+                    "This project was saved by an older version. Open it once, press Save, then import it again.",
+            };
+        const images: Record<string, string> = { ...(doc.textures ?? {}) };
+        for (const p of doc.parts) if ("dataURL" in p && p.dataURL && "texture" in p) images[p.texture] = p.dataURL;
+        const name = file.name.replace(/\.json$/i, "") || "character";
+        return { ok: true, name, pack: { ...doc.pack, images } };
+    } catch (e) {
+        console.error(e);
+        return { ok: false, message: "Could not read that file." };
+    }
 }
 
 // ---------- apply / load ----------

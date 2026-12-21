@@ -1,0 +1,1196 @@
+diff --git a/src/components/nla/NlaEditor.tsx b/src/components/nla/NlaEditor.tsx
+index 72e945b..e4f74e9 100644
+--- a/src/components/nla/NlaEditor.tsx
++++ b/src/components/nla/NlaEditor.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState } from "react";
+ import { Btn, Field, Num, inputCls } from "./nla-ui";
+-import { NlaBackground, NlaCamera, NlaKeyPanel, NlaOutput } from "./NlaPanels";
++import { NlaBackground, NlaCamera, NlaCast, NlaKeyPanel, NlaOutput } from "./NlaPanels";
++import { packAnimations } from "../../game/game-components/cast";
+ import { cameraOf } from "../../export/nla-render";
+ import { bakedOf, useNlaStore } from "../../store/nla-store";
+ import { useAnimationStore } from "../../game/game-components/animation";
+@@ -11,6 +12,7 @@ import {
+     sequenceEnd,
+     stripEnd,
+     stripLength,
++    type NlaTrack,
+     type Sequence,
+     type Strip,
+ } from "../../game/game-components/nla";
+@@ -50,7 +52,8 @@ export default function NlaEditor() {
+     const layout = useLayoutStore();
+     const [ppf, setPpf] = useState(8);
+     const [notice, setNotice] = useState("");
+-    const [tab, setTab] = useState<"strip" | "bg" | "out" | "cam">("strip");
++    const [tab, setTab] = useState<"strip" | "cast" | "bg" | "out" | "cam">("strip");
++    const selectedActor = useNlaStore((s) => s.selectedActor);
+     const selectedKey = useNlaStore((s) => s.selectedKey);
+     const undoN = useNlaStore((s) => s.undoN);
+     const redoN = useNlaStore((s) => s.redoN);
+@@ -176,6 +179,22 @@ export default function NlaEditor() {
+         : [...Object.keys(animations), currentName];
+     const strip = seq?.tracks.flatMap((t) => t.strips).find((s) => s.id === selectedStrip);
+     const animEndOf = (name: string) => (name === currentName ? liveEnd : (animations[name]?.end ?? 1));
++    // imported characters play the animations of their own pack
++    const castOf = (t?: NlaTrack) => (t?.cast ? seq?.cast?.find((c) => c.id === t.cast) : undefined);
++    const namesFor = (t?: NlaTrack) => {
++        const m = castOf(t);
++        return m ? packAnimations(m).map((a) => a.name) : names;
++    };
++    const animEndFor = (t: NlaTrack | undefined, name: string) => {
++        const m = castOf(t);
++        return m ? (packAnimations(m).find((a) => a.name === name)?.end ?? 1) : animEndOf(name);
++    };
++    const selCast = seq && selectedActor ? seq.cast?.find((c) => c.id === selectedActor) : undefined;
++    /** the track a new strip goes on: the selected one, else the first of the selected character */
++    const addTrackOf =
++        seq?.tracks.find((t) => t.id === selectedTrack) ?? seq?.tracks.find((t) => (t.cast ?? null) === selectedActor);
++    const stripTrack = strip ? seq?.tracks.find((t) => t.strips.some((s) => s.id === strip.id)) : undefined;
++    const stripNames = namesFor(stripTrack);
+     const labelStep = ppf >= 14 ? 5 : ppf >= 7 ? 10 : ppf >= 3.5 ? 20 : 50;
+     const labels: number[] = [];
+     for (let f = 0; f <= Math.max(end + 30, 60); f += labelStep) labels.push(f);
+@@ -206,7 +225,7 @@ export default function NlaEditor() {
+             >
+                 {/* ---------- controls ---------- */}
+                 <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-sm">
+-                    <span className="font-semibold">Sequence</span>
++                    <span className="font-semibold">Movie</span>
+                     <select
+                         className="bg-[#1f1d1d] text-xs rounded px-1 py-1 border border-[#5a5555]"
+                         value={selectedId ?? ""}
+@@ -290,7 +309,7 @@ export default function NlaEditor() {
+                         onChange={(e) => e.target.value && st().addStrip(e.target.value)}
+                     >
+                         <option value="">+ add strip…</option>
+-                        {names.map((n) => (
++                        {namesFor(addTrackOf).map((n) => (
+                             <option key={n} value={n}>
+                                 {n}
+                             </option>
+@@ -310,7 +329,11 @@ export default function NlaEditor() {
+                     >
+                         split
+                     </Btn>
+-                    <Btn title="Add a track on top" disabled={!seq} onClick={() => st().addTrack()}>
++                    <Btn
++                        title={`Add a track on top${selCast ? ` for ${selCast.name}` : ""}`}
++                        disabled={!seq}
++                        onClick={() => st().addTrack(selectedActor)}
++                    >
+                         + track
+                     </Btn>
+                     <Btn
+@@ -354,7 +377,7 @@ export default function NlaEditor() {
+                                     style={{ height: KEY_H }}
+                                     title={lane === "actor" ? "Keys that move the whole character (drag it in the camera view)" : "Keys of the camera (move / zoom it in the camera view)"}
+                                 >
+-                                    <span className="flex-1">{lane === "actor" ? "🧍 Character" : "🎥 Camera"}</span>
++                                    <span className="flex-1 truncate">{lane === "actor" ? `🧍 ${selCast?.name ?? "Character"}` : "🎥 Camera"}</span>
+                                     <button
+                                         className="text-[11px] px-1.5 rounded bg-[#4a4545] hover:bg-[#5d5757] text-white cursor-pointer"
+                                         title="Add a key on the playhead frame with the current values (no dragging needed)"
+@@ -376,7 +399,10 @@ export default function NlaEditor() {
+                                         className={`flex items-center gap-1 px-1 border-b border-[#3a3535] cursor-pointer ${
+                                             selectedTrack === t.id ? "bg-[#3a3535]" : ""
+                                         }`}
+-                                        style={{ height: ROW_H }}
++                                        style={{
++                                            height: ROW_H,
++                                            borderLeft: t.cast ? `3px solid hsl(${hue(t.cast)} 55% 55%)` : undefined,
++                                        }}
+                                     >
+                                         <input
+                                             className="bg-transparent text-xs w-full min-w-0 outline-none"
+@@ -463,7 +489,7 @@ export default function NlaEditor() {
+                                             className="absolute top-0 bottom-0 w-px bg-[#ff5252] pointer-events-none"
+                                             style={{ left: PAD + frame * ppf }}
+                                         />
+-                                        {(lane === "actor" ? seq.actor : seq.camera).map((k) => {
++                                        {(lane === "actor" ? (selCast ? selCast.move : seq.actor) : seq.camera).map((k) => {
+                                             const sel = selectedKey?.id === k.id;
+                                             return (
+                                                 <div
+@@ -502,7 +528,9 @@ export default function NlaEditor() {
+                                             }}
+                                         >
+                                             {t.strips.map((s) => {
+-                                                const known = !!animations[s.anim] || s.anim === currentName;
++                                                const known = t.cast
++                                                    ? !!castOf(t) && packAnimations(castOf(t)!).some((a) => a.name === s.anim)
++                                                    : !!animations[s.anim] || s.anim === currentName;
+                                                 const x = PAD + s.start * ppf;
+                                                 const w = Math.max(6, stripLength(s) * ppf);
+                                                 const h = hue(s.anim);
+@@ -587,7 +615,7 @@ export default function NlaEditor() {
+                                                                     id: s.id,
+                                                                     x0: e.clientX,
+                                                                     s0: { ...s },
+-                                                                    animEnd: animEndOf(s.anim),
++                                                                    animEnd: animEndFor(t, s.anim),
+                                                                 };
+                                                             }}
+                                                         />
+@@ -611,11 +639,14 @@ export default function NlaEditor() {
+                     <div className="shrink-0 w-60 border-l border-[#5a5555] p-2 overflow-auto flex flex-col gap-1.5">
+                         <div className="flex gap-1 mb-1">
+                             <Btn active={tab === "strip"} onClick={() => setTab("strip")}>strip</Btn>
++                            <Btn active={tab === "cast"} onClick={() => setTab("cast")}>characters</Btn>
+                             <Btn active={tab === "bg"} onClick={() => setTab("bg")}>background</Btn>
+                             <Btn active={tab === "cam"} onClick={() => setTab("cam")}>camera</Btn>
+                             <Btn active={tab === "out"} onClick={() => setTab("out")}>output</Btn>
+                         </div>
+-                        {tab === "cam" && seq ? (
++                        {tab === "cast" && seq ? (
++                            <NlaCast seq={seq} />
++                        ) : tab === "cam" && seq ? (
+                             <NlaCamera seq={seq} />
+                         ) : tab === "bg" && seq ? (
+                             <NlaBackground seq={seq} />
+@@ -634,12 +665,12 @@ export default function NlaEditor() {
+                                             patch({
+                                                 anim: e.target.value,
+                                                 inF: 0,
+-                                                outF: Math.max(1, animEndOf(e.target.value)),
++                                                outF: Math.max(1, animEndFor(stripTrack, e.target.value)),
+                                             })
+                                         }
+                                     >
+-                                        {!names.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>}
+-                                        {names.map((n) => (
++                                        {!stripNames.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>}
++                                        {stripNames.map((n) => (
+                                             <option key={n} value={n}>
+                                                 {n}
+                                             </option>
+diff --git a/src/components/nla/NlaPanels.tsx b/src/components/nla/NlaPanels.tsx
+index e770b95..7c1cec5 100644
+--- a/src/components/nla/NlaPanels.tsx
++++ b/src/components/nla/NlaPanels.tsx
+@@ -7,15 +7,17 @@ import type { Sequence } from "../../game/game-components/nla";
+ import { prepareShot, sequenceGif } from "../../export/nla-render";
+ import { recordVideoLazy, videoFormats } from "../../export/video-export";
+ import { saveBlob } from "../../export/image-export";
++import { readCharacterFile } from "../../game/game-components/project";
+ 
+ const st = () => useNlaStore.getState();
+ 
+ /** the selected key of the character / camera rows */
+ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+     const sel = useNlaStore((s) => s.selectedKey);
++    const actorId = useNlaStore((s) => s.selectedActor);
+     const key =
+         sel?.lane === "actor"
+-            ? seq.actor.find((k) => k.id === sel.id)
++            ? (actorId ? (seq.cast ?? []).find((c) => c.id === actorId)?.move : seq.actor)?.find((k) => k.id === sel.id)
+             : sel?.lane === "camera"
+               ? seq.camera.find((k) => k.id === sel.id)
+               : undefined;
+@@ -87,7 +89,12 @@ export function NlaCamera({ seq }: { seq: Sequence }) {
+             </label>
+             <Field label="target">
+                 <select className={inputCls} value={f.target} onChange={(e) => st().setFollow({ target: e.target.value })}>
+-                    <option value="">The character (root bone)</option>
++                    <option value="">The project's character (root bone)</option>
++                    {(seq.cast ?? []).map((c) => (
++                        <option key={c.id} value={`cast:${c.id}`}>
++                            {c.name} (imported character)
++                        </option>
++                    ))}
+                     {bones.map((b) => (
+                         <option key={b.id} value={b.id}>
+                             {b.name}
+@@ -284,3 +291,127 @@ export function NlaOutput({ seq }: { seq: Sequence }) {
+         </>
+     );
+ }
++
++/** the characters of the movie: import saved projects, pick which one the Character row / camera view act on */
++export function NlaCast({ seq }: { seq: Sequence }) {
++    const selectedActor = useNlaStore((s) => s.selectedActor);
++    const input = useRef<HTMLInputElement>(null);
++    const [msg, setMsg] = useState("");
++    const cast = seq.cast ?? [];
++
++    const importFiles = async (files: FileList | null) => {
++        if (!files?.length) return;
++        const problems: string[] = [];
++        for (const file of Array.from(files)) {
++            const r = await readCharacterFile(file);
++            if (!r.ok) {
++                problems.push(`${file.name}: ${r.message}`);
++                continue;
++            }
++            st().addCast(r.name, r.pack, file.name);
++        }
++        setMsg(problems.join("  "));
++        if (input.current) input.current.value = "";
++    };
++
++    const row = (id: string | null, label: string, extra?: React.ReactNode) => (
++        <div
++            key={id ?? "own"}
++            onClick={() => st().selectActor(id)}
++            className={`flex items-center gap-1 rounded px-1.5 py-1 cursor-pointer border ${
++                selectedActor === id ? "border-[#ffd54f] bg-[#3a3535]" : "border-[#3a3535]"
++            }`}
++        >
++            <span className="flex-1 truncate text-xs">{label}</span>
++            {extra}
++        </div>
++    );
++
++    return (
++        <>
++            <div className="text-xs font-semibold">Characters</div>
++            <div className="text-[11px] text-[#878080] leading-relaxed">
++                Import characters you saved with Save. The movie keeps its own copy of each, so it still plays if the project
++                changes or is deleted. Each character gets its own tracks and its own move row; pick one here (or click one of
++                its tracks) to move it in the camera view.
++            </div>
++            {row(null, "this project's character")}
++            {cast.map((c, i) =>
++                row(
++                    c.id,
++                    `${c.hidden ? "(hidden) " : ""}${c.name}`,
++                    <>
++                        <button
++                            title="Show / hide this character in the movie"
++                            className="text-[10px] px-1 rounded bg-[#4a4545]"
++                            onClick={(e) => {
++                                e.stopPropagation();
++                                st().updateCast(c.id, { hidden: !c.hidden });
++                            }}
++                        >
++                            {c.hidden ? "show" : "hide"}
++                        </button>
++                        <button
++                            title="Draw later (in front)"
++                            className="text-[10px] px-1 rounded bg-[#4a4545] disabled:opacity-30"
++                            disabled={i === cast.length - 1}
++                            onClick={(e) => {
++                                e.stopPropagation();
++                                st().moveCast(c.id, 1);
++                            }}
++                        >
++                            ▲
++                        </button>
++                        <button
++                            title="Draw earlier (behind)"
++                            className="text-[10px] px-1 rounded bg-[#4a4545] disabled:opacity-30"
++                            disabled={i === 0}
++                            onClick={(e) => {
++                                e.stopPropagation();
++                                st().moveCast(c.id, -1);
++                            }}
++                        >
++                            ▼
++                        </button>
++                        <button
++                            title="Remove this character and its tracks"
++                            className="text-[10px] px-1 rounded bg-[#4a4545]"
++                            onClick={(e) => {
++                                e.stopPropagation();
++                                if (confirm(`Remove "${c.name}" and its tracks from the movie?`)) st().removeCast(c.id);
++                            }}
++                        >
++                            ✕
++                        </button>
++                    </>,
++                ),
++            )}
++            {selectedActor && cast.find((c) => c.id === selectedActor) && (
++                <Field label="name">
++                    <input
++                        className={inputCls}
++                        key={selectedActor}
++                        defaultValue={cast.find((c) => c.id === selectedActor)!.name}
++                        onBlur={(e) => e.target.value && st().updateCast(selectedActor, { name: e.target.value })}
++                        onKeyDown={(e) => {
++                            if (e.key === "Enter") e.currentTarget.blur();
++                            e.stopPropagation();
++                        }}
++                    />
++                </Field>
++            )}
++            <input
++                ref={input}
++                type="file"
++                accept=".json,application/json"
++                multiple
++                className="hidden"
++                onChange={(e) => void importFiles(e.target.files)}
++            />
++            <Btn title="Pick one or more saved project files (.json)" disabled={false} onClick={() => input.current?.click()}>
++                + import character…
++            </Btn>
++            {msg && <div className="text-[11px] text-[#ff9a9a] leading-relaxed">{msg}</div>}
++        </>
++    );
++}
+diff --git a/src/components/nla/NlaViewport.tsx b/src/components/nla/NlaViewport.tsx
+index cfeb011..268843d 100644
+--- a/src/components/nla/NlaViewport.tsx
++++ b/src/components/nla/NlaViewport.tsx
+@@ -1,12 +1,15 @@
+ import { useEffect, useRef } from "react";
+ import { useNlaStore, bakedOf } from "../../store/nla-store";
+ import { useLayoutStore, clamp } from "../../store/layout-store";
+-import { actorAt } from "../../game/game-components/nla";
++import { actorAt, type Sequence } from "../../game/game-components/nla";
+ import { cameraOf, drawShot } from "../../export/nla-render";
+ import { FxPlayer } from "../../effects/player";
+ import Resizer from "../Resizer";
+ 
+ type Tool = "character" | "camera";
++/** the move keys of the selected character (null = this project's own) */
++const moveKeys = (seq: Sequence, actor: string | null) =>
++    actor ? ((seq.cast ?? []).find((c) => c.id === actor)?.move ?? []) : seq.actor;
+ type Drag = {
+     tool: Tool;
+     x0: number;
+@@ -89,7 +92,7 @@ export default function NlaViewport() {
+             const factor = e.deltaY > 0 ? 0.92 : 1.08;
+             if (toolRef.current === "character") {
+                 // wheel on the character tool sizes the character
+-                const a = actorAt(seq.actor, f);
++                const a = actorAt(moveKeys(seq, s.selectedActor), f);
+                 s.setActor(f, { scale: Math.max(0.05, (a?.scale ?? 1) * factor) });
+                 return;
+             }
+@@ -109,7 +112,7 @@ export default function NlaViewport() {
+         e.currentTarget.setPointerCapture(e.pointerId);
+         s.stop();
+         const f = Math.round(s.frame);
+-        const a = actorAt(seq.actor, f) ?? { x: 0, y: 0, rot: 0 };
++        const a = actorAt(moveKeys(seq, s.selectedActor), f) ?? { x: 0, y: 0, rot: 0 };
+         const cam = cameraOf(seq, bakedOf(seq), f, seq.width, seq.height);
+         drag.current = {
+             tool: toolRef.current,
+diff --git a/src/components/tab/Tab.tsx b/src/components/tab/Tab.tsx
+index 81f1799..e0139d5 100644
+--- a/src/components/tab/Tab.tsx
++++ b/src/components/tab/Tab.tsx
+@@ -267,11 +267,11 @@ export default function Tab() {
+                         effects
+                     </button>
+                     <button
+-                        title="Combine animations into sequences (like Blender's NLA): strips on tracks, blending, speed, loops"
++                        title="Movie: put several saved characters on one stage, combine their animations, add a camera and background, and render a video"
+                         onClick={() => useNlaStore.getState().setOpen(true)}
+                         className={addClass(true)}
+                     >
+-                        sequence
++                        movie
+                     </button>
+                     {(!setup || split) && (
+                         <button
+diff --git a/src/export/nla-render.ts b/src/export/nla-render.ts
+index 26db8ac..5667a89 100644
+--- a/src/export/nla-render.ts
++++ b/src/export/nla-render.ts
+@@ -1,5 +1,6 @@
+ import { lookAt, sample, type AnimData } from "../game/game-components/animation";
+ import { actorAt, cameraAt, sequenceEnd, type Camera, type Sequence } from "../game/game-components/nla";
++import { castFrame, castMoveAt, castPreviewParts, packOf } from "../game/game-components/cast";
+ import { drawPreview, previewScene, stretched } from "../game/game-components/preview";
+ import { FxPlayer, type ClipSource } from "../effects/player";
+ import { drawEffect } from "../effects/effect";
+@@ -37,6 +38,67 @@ export async function loadBackgrounds(seq: Sequence) {
+     }
+ }
+ 
++const castImages = new Map<string, HTMLImageElement>();
++/** a picture of an imported character (key = "<cast id>|<image name>"), or null while it loads */
++function castImage(seq: Sequence, key: string): HTMLImageElement | null {
++    let img = castImages.get(key);
++    if (!img) {
++        const i = key.indexOf("|");
++        const m = seq.cast?.find((c) => c.id === key.slice(0, i));
++        const src = m ? packOf(m).images?.[key.slice(i + 1)] : undefined;
++        if (!src) return null;
++        img = new Image();
++        img.src = src;
++        castImages.set(key, img);
++    }
++    return img.complete && img.naturalWidth ? img : null;
++}
++
++/** wait until the pictures of every imported character are decoded (before exporting) */
++export async function loadCast(seq: Sequence) {
++    for (const m of seq.cast ?? []) {
++        for (const name of Object.keys(packOf(m).images ?? {})) {
++            castImage(seq, `${m.id}|${name}`);
++            try {
++                await castImages.get(`${m.id}|${name}`)?.decode();
++            } catch {
++                /* a broken picture is simply not drawn */
++            }
++        }
++    }
++}
++
++/** the box (world pixels) every imported character covers while the sequence plays; null without any */
++function castBounds(seq: Sequence): number[] | null {
++    if (!seq.cast?.length) return null;
++    const box = [Infinity, Infinity, -Infinity, -Infinity];
++    const end = sequenceEnd(seq);
++    const stepN = Math.max(1, Math.floor(end / 12));
++    for (const m of seq.cast) {
++        if (m.hidden) continue;
++        for (let f = 0; f <= end; f += stepN) {
++            const cf = castFrame(m, seq, f);
++            const mv = castMoveAt(m, f);
++            for (const p of castPreviewParts(m, cf))
++                for (const q of stretched(p)) {
++                    let x = q.x;
++                    let y = q.y;
++                    if (mv) {
++                        const dx = (x - cf.root.x) * mv.scale * (mv.flip ? -1 : 1);
++                        const dy = (y - cf.root.y) * mv.scale;
++                        x = cf.root.x + mv.x + dx * Math.cos(mv.rot) - dy * Math.sin(mv.rot);
++                        y = cf.root.y + mv.y + dx * Math.sin(mv.rot) + dy * Math.cos(mv.rot);
++                    }
++                    box[0] = Math.min(box[0], x);
++                    box[1] = Math.min(box[1], y);
++                    box[2] = Math.max(box[2], x);
++                    box[3] = Math.max(box[3], y);
++                }
++        }
++    }
++    return isFinite(box[0]) ? box : null;
++}
++
+ const sourceOf = (seq: Sequence, baked: AnimData): ClipSource => ({
+     name: `seq:${seq.id}`,
+     fps: seq.fps,
+@@ -62,13 +124,13 @@ export function sceneAtFrame(baked: AnimData, g: number) {
+ 
+ const autoCams = new WeakMap<AnimData, Map<string, Camera>>();
+ /** a camera that shows the whole character through the sequence (used while the camera has no keys) */
+-export function autoCamera(baked: AnimData, W: number, H: number): Camera {
++export function autoCamera(baked: AnimData, W: number, H: number, extra: number[] | null = null): Camera {
+     let m = autoCams.get(baked);
+     if (!m) autoCams.set(baked, (m = new Map()));
+-    const k = `${W}x${H}`;
++    const k = `${W}x${H}:${extra?.join(",") ?? ""}`;
+     const hit = m.get(k);
+     if (hit) return hit;
+-    const box = [Infinity, Infinity, -Infinity, -Infinity];
++    const box = extra ? [...extra] : [Infinity, Infinity, -Infinity, -Infinity];
+     const stepN = Math.max(1, Math.floor(baked.end / 12));
+     for (let f = 0; f <= baked.end; f += stepN)
+         for (const p of sceneAtFrame(baked, f).parts)
+@@ -118,8 +180,16 @@ function bonePath(baked: AnimData, id: string) {
+ 
+ /** where the camera looks at frame g: the target's position averaged over the last `smooth` frames */
+ export function followPoint(seq: Sequence, baked: AnimData, g: number) {
+-    const path = bonePath(baked, seq.follow.target);
++    // "cast:<id>" = an imported character: its root bone with its move on top
++    const castId = seq.follow.target.startsWith("cast:") ? seq.follow.target.slice(5) : "";
++    const member = castId ? seq.cast?.find((c) => c.id === castId) : undefined;
++    const path = member ? [] : bonePath(baked, seq.follow.target);
+     const at = (f: number) => {
++        if (member) {
++            const cf = castFrame(member, seq, Math.max(0, f));
++            const mv = castMoveAt(member, Math.max(0, f));
++            return { x: cf.root.x + (mv?.x ?? 0), y: cf.root.y + (mv?.y ?? 0) };
++        }
+         const c = Math.min(path.length - 1, Math.max(0, f));
+         const i = Math.floor(c);
+         const j = Math.min(path.length - 1, i + 1);
+@@ -140,7 +210,7 @@ export function followPoint(seq: Sequence, baked: AnimData, g: number) {
+ /** the camera at frame g: its keys (or the automatic one), looking at the follow target when that is on */
+ export function cameraOf(seq: Sequence, baked: AnimData, g: number, W: number, H: number): Camera {
+     const k = seq.camera.length ? cameraAt(seq.camera, g) : null;
+-    const cam = k ? { x: k.x, y: k.y, zoom: k.zoom, rot: k.rot } : autoCamera(baked, W, H);
++    const cam = k ? { x: k.x, y: k.y, zoom: k.zoom, rot: k.rot } : autoCamera(baked, W, H, castBounds(seq));
+     const f = seq.follow;
+     if (!f.on) return cam;
+     const p = followPoint(seq, baked, g);
+@@ -224,10 +294,29 @@ export function drawShot(
+         0.6 / (cam.zoom * (a?.scale ?? 1)),
+     );
+     if (player) for (const p of player.at(g, sourceOf(seq, baked))) drawEffect(ctx, p.sim, p.origin, p.tint);
++    drawCast(ctx, seq, g, cam.zoom);
+     ctx.restore();
+     ctx.restore();
+ }
+ 
++/** the imported characters, in cast order (later = in front), each with its own move, size and mirroring */
++function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom: number) {
++    for (const m of seq.cast ?? []) {
++        if (m.hidden) continue;
++        const cf = castFrame(m, seq, g);
++        const mv = castMoveAt(m, g);
++        ctx.save();
++        if (mv) {
++            ctx.translate(cf.root.x + mv.x, cf.root.y + mv.y);
++            ctx.rotate(mv.rot);
++            ctx.scale(mv.scale * (mv.flip ? -1 : 1), mv.scale);
++            ctx.translate(-cf.root.x, -cf.root.y);
++        }
++        drawPreview(ctx, castPreviewParts(m, cf), (key) => castImage(seq, key), 0.6 / (zoom * (mv?.scale ?? 1)));
++        ctx.restore();
++    }
++}
++
+ export type ShotOptions = { scale: number; effects: boolean; dropLoopFrame: boolean };
+ 
+ const frameCount = (seq: Sequence, o: ShotOptions) => {
+@@ -238,6 +327,7 @@ const frameCount = (seq: Sequence, o: ShotOptions) => {
+ /** a ready-to-draw shot: `draw(i)` returns a canvas holding frame i (the same canvas every time) */
+ export async function prepareShot(seq: Sequence, o: ShotOptions) {
+     await loadBackgrounds(seq);
++    await loadCast(seq);
+     const baked = bakedOf(seq);
+     const W = Math.max(2, Math.round(seq.width * o.scale));
+     const H = Math.max(2, Math.round(seq.height * o.scale));
+diff --git a/src/game/game-components/cast.ts b/src/game/game-components/cast.ts
+new file mode 100644
+index 0000000..53d6896
+--- /dev/null
++++ b/src/game/game-components/cast.ts
+@@ -0,0 +1,182 @@
++/**
++ * Imported characters of a movie, played straight from their pack (the data a game export holds) with the export
++ * runtime: no editor objects, so any number of characters can stand on one stage.
++ * Pure on purpose (no Phaser, no stores): the editor, the video export and the tests all use it.
++ */
++import type { ExportAnimation, ExportData } from "../../export/format";
++import { sampleKeys, solve, type PoseControl, type SolvedBone, type SolvedPart } from "../../export/runtime";
++import {
++    actorAt,
++    localFrame,
++    stripWeight,
++    type CastMember,
++    type Sequence,
++} from "./nla";
++import type { Look } from "./look";
++import type { PreviewPart } from "./preview";
++
++export const packOf = (m: CastMember) => m.pack as ExportData;
++
++/** the animations of a character: name and last frame */
++export function packAnimations(m: CastMember): { name: string; end: number }[] {
++    const anims = packOf(m)?.animations ?? {};
++    return Object.keys(anims).map((name) => ({ name, end: Math.max(1, anims[name].end) }));
++}
++
++const TAU = Math.PI * 2;
++function lerpAngle(a: number, b: number, t: number): number {
++    let d = (b - a) % TAU;
++    if (d > Math.PI) d -= TAU;
++    else if (d < -Math.PI) d += TAU;
++    return a + d * t;
++}
++const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
++
++export type CastFrame = {
++    bones: Record<string, SolvedBone>;
++    parts: SolvedPart[];
++    /** the root bone's pivot (what the character's own move, size and mirroring turn around) */
++    root: { x: number; y: number };
++};
++
++const MIX = "__movie__";
++
++/** the character at sequence frame `g`: its strips blended (top track wins), then solved on its skeleton */
++export function castFrame(m: CastMember, seq: Sequence, g: number): CastFrame {
++    const data = packOf(m);
++    const cur: Record<string, { rotation: number; x: number; y: number }> = {};
++    // the strip whose look keys (smears, flashes) are shown: the top-most one playing
++    let lookAnim: ExportAnimation | undefined;
++    let lookFrame = 0;
++
++    const tracks = seq.tracks.filter((t) => t.cast === m.id);
++    // bottom track first, so the top one ends up on top
++    for (let ti = tracks.length - 1; ti >= 0; ti--) {
++        const track = tracks[ti];
++        if (track.mute) continue;
++        for (const s of track.strips) {
++            if (s.mute) continue;
++            const anim = data.animations?.[s.anim];
++            if (!anim) continue;
++            const lf = localFrame(s, g);
++            if (lf === null) continue;
++            const w = stripWeight(s, g);
++            if (w <= 0) continue;
++            if (anim.look) {
++                lookAnim = anim;
++                lookFrame = lf;
++            }
++            for (const name of Object.keys(anim.bones)) {
++                const p = sampleKeys(anim.bones[name], lf);
++                if (!p) continue;
++                const c = cur[name] ?? { rotation: 0, x: 0, y: 0 };
++                cur[name] =
++                    s.blend === "add"
++                        ? { rotation: c.rotation + p.rotation * w, x: c.x + p.x * w, y: c.y + p.y * w }
++                        : {
++                              rotation: lerpAngle(c.rotation, p.rotation, w),
++                              x: lerp(c.x, p.x, w),
++                              y: lerp(c.y, p.y, w),
++                          };
++            }
++        }
++    }
++
++    // the blended offsets drive the skeleton; the top strip's animation only supplies the look keys (smears, flashes)
++    const control: PoseControl = {
++        delta: (_i, bone, out) => {
++            const d = cur[bone.name];
++            if (d) {
++                out.rotation = d.rotation;
++                out.x = d.x;
++                out.y = d.y;
++            }
++        },
++    };
++    const posed = lookAnim
++        ? solve(
++              { ...data, animations: { ...data.animations, [MIX]: { ...lookAnim, bones: {}, body: undefined } } },
++              MIX,
++              lookFrame,
++              undefined,
++              control,
++          )
++        : solve(data, null, 0, undefined, control);
++    const parts = posed.parts;
++
++    let root = { x: 0, y: 0 };
++    for (const b of data.bones)
++        if (!b.parent) {
++            const sb = posed.bones[b.name];
++            if (sb) root = { x: sb.x, y: sb.y };
++            break;
++        }
++    return { bones: posed.bones, parts, root };
++}
++
++/** where the character's own move puts it (null = no keys: it stays where it was made) */
++export const castMoveAt = (m: CastMember, g: number) => (m.move.length ? actorAt(m.move, g) : null);
++
++const hex = (c: string) => {
++    const n = parseInt((c || "#ffffff").replace("#", ""), 16);
++    return Number.isFinite(n) ? n : 0xffffff;
++};
++
++/** the key of a picture of the cast, for the image lookup (the pack's image names can clash between characters) */
++export const castTexture = (m: CastMember, image: string) => `${m.id}|${image}`;
++
++/** the parts ready for drawPreview */
++export function castPreviewParts(m: CastMember, f: CastFrame): PreviewPart[] {
++    const out: PreviewPart[] = [];
++    for (const p of f.parts) {
++        if (!p.visible) continue;
++        const look: Look | null = p.look
++            ? { sx: p.look.sx, sy: p.look.sy, alpha: p.look.alpha, flash: p.look.flash, tint: p.look.tint, img: p.look.image }
++            : null;
++        const texture = castTexture(m, p.look?.image || p.image || "");
++        if (p.type === "mesh" && p.vertices && p.indices) {
++            out.push({
++                kind: "mesh",
++                texture,
++                points: p.vertices.map((v) => ({ x: v.x, y: v.y })),
++                uvs: p.vertices.map((v) => ({ u: v.u, v: v.v })),
++                indices: p.indices,
++                cx: p.x,
++                cy: p.y,
++                rot: p.rotation,
++                look,
++            });
++        } else {
++            out.push({
++                kind: p.type === "rect" ? "rect" : "sprite",
++                texture,
++                x: p.x,
++                y: p.y,
++                rot: p.rotation,
++                width: p.width,
++                height: p.height,
++                color: hex(p.color),
++                look,
++            });
++        }
++    }
++    return out;
++}
++
++/** the setup-pose box of a character, for placing it on the stage */
++export function castBox(m: CastMember, seq: Sequence): { x0: number; y0: number; x1: number; y1: number } | null {
++    const f = castFrame(m, seq, 0);
++    const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
++    for (const b of Object.values(f.bones)) {
++        for (const [x, y] of [
++            [b.x, b.y],
++            [b.tipX, b.tipY],
++        ]) {
++            box.x0 = Math.min(box.x0, x);
++            box.y0 = Math.min(box.y0, y);
++            box.x1 = Math.max(box.x1, x);
++            box.y1 = Math.max(box.y1, y);
++        }
++    }
++    return isFinite(box.x0) ? box : null;
++}
+diff --git a/src/game/game-components/nla.ts b/src/game/game-components/nla.ts
+index 000da45..72ce843 100644
+--- a/src/game/game-components/nla.ts
++++ b/src/game/game-components/nla.ts
+@@ -33,7 +33,8 @@ export type Strip = {
+     mute: boolean;
+ };
+ 
+-export type NlaTrack = { id: string; name: string; mute: boolean; strips: Strip[] };
++/** `cast` = the id of the imported character whose animations the strips play; missing = this project's own character */
++export type NlaTrack = { id: string; name: string; mute: boolean; strips: Strip[]; cast?: string };
+ 
+ /** a keyed move of the whole character (added to its root bones; IK targets move with it) */
+ export type ActorKey = {
+@@ -68,6 +69,22 @@ export type BgLayer = {
+     hidden: boolean;
+ };
+ 
++/**
++ * A character imported into the movie from a saved project. It carries its own copy of the rig and animations
++ * (`pack`, the same data a game export holds), so the movie plays even if the original project changes or is gone.
++ */
++export type CastMember = {
++    id: string;
++    name: string;
++    /** the rig, parts, animations and pictures (ExportData); typed loosely so this file stays light */
++    pack: unknown;
++    /** keyed moves of the whole character in the shot */
++    move: ActorKey[];
++    hidden: boolean;
++    /** the project file it came from (for the list only) */
++    source: string;
++};
++
+ export type Sequence = {
+     id: string;
+     name: string;
+@@ -75,6 +92,8 @@ export type Sequence = {
+     loop: boolean;
+     tracks: NlaTrack[];
+     actor: ActorKey[];
++    /** imported characters, drawn in this order after the project's own character (missing = none) */
++    cast?: CastMember[];
+     camera: CamKey[];
+     follow: CamFollow;
+     bg: { color: string; layers: BgLayer[] };
+@@ -146,6 +165,7 @@ export function sequenceEnd(seq: Sequence): number {
+     let end = 0;
+     for (const k of seq.actor ?? []) end = Math.max(end, k.frame);
+     for (const k of seq.camera ?? []) end = Math.max(end, k.frame);
++    for (const c of seq.cast ?? []) for (const k of c.move) end = Math.max(end, k.frame);
+     for (const t of seq.tracks) for (const s of t.strips) end = Math.max(end, stripEnd(s));
+     return Math.max(1, Math.ceil(end - EPS));
+ }
+@@ -183,7 +203,7 @@ export function evaluate(
+     roots: string[] = [],
+ ): Evaluated {
+     const out: Evaluated = { bones: {}, iks: {}, looks: {} };
+-    const sololess = seq.tracks;
++    const sololess = seq.tracks.filter((t) => !t.cast);
+     // bottom track first, so the top one ends up on top
+     for (let ti = sololess.length - 1; ti >= 0; ti--) {
+         const track = sololess[ti];
+@@ -320,7 +340,7 @@ export function bakeSequence(
+     const events: AnimEvent[] = [];
+     const fx: FxClip[] = [];
+     seq.tracks.forEach((t) => {
+-        if (t.mute) return;
++        if (t.mute || t.cast) return;
+         for (const s of t.strips) {
+             const data = anims[s.anim];
+             if (s.mute || !data) continue;
+diff --git a/src/game/game-components/project.ts b/src/game/game-components/project.ts
+index 241b3b3..dc2471a 100644
+--- a/src/game/game-components/project.ts
++++ b/src/game/game-components/project.ts
+@@ -16,6 +16,8 @@ import {
+ import { IKConstraint, addIKFromSelection, type IKState } from "./ik";
+ import { useEffectsStore } from "../../store/effects-store";
+ import type { EffectDef } from "../../effects/effect";
++import { buildExport } from "../../export/export-animation";
++import type { ExportData } from "../../export/format";
+ import { useNlaStore } from "../../store/nla-store";
+ import type { Sequence } from "./nla";
+ import { history } from "./history";
+@@ -59,6 +61,11 @@ export type ProjectDocument = {
+     effects?: EffectDef[];
+     /** NLA sequences (older projects: missing) */
+     sequences?: Sequence[];
++    /**
++     * The character as a game export holds it (bones, parts, every animation), so a movie can import this file as a
++     * character without opening it. The pictures are in `textures`. Older projects: missing (open and save them again).
++     */
++    pack?: ExportData;
+     /** embedded textures: Phaser key -> data URL */
+     textures: Record<string, string>;
+ };
+@@ -129,6 +136,14 @@ export function buildProject(
+         }
+     }
+ 
++    let pack: ExportData | undefined;
++    try {
++        pack = JSON.parse(buildExport({ bake: false }).json) as ExportData;
++        delete pack.images;
++    } catch (e) {
++        console.warn("[project] could not write the character pack", e);
++    }
++
+     return {
+         format: "animation_tool_project",
+         version: 1,
+@@ -143,10 +158,35 @@ export function buildProject(
+         ik: IKConstraint.all.map((c) => c.snapshot()),
+         effects: useEffectsStore.getState().effects.map((e) => ({ ...e })),
+         sequences: JSON.parse(JSON.stringify(useNlaStore.getState().sequences)),
++        ...(pack ? { pack } : {}),
+         textures,
+     };
+ }
+ 
++/** Read a saved project as a character for a movie: its pack with the pictures put back in. */
++export async function readCharacterFile(
++    file: File,
++): Promise<{ ok: true; name: string; pack: ExportData } | { ok: false; message: string }> {
++    try {
++        const doc = JSON.parse(await file.text()) as ProjectDocument;
++        if (doc.format !== "animation_tool_project")
++            return { ok: false, message: "That is not a saved project file." };
++        if (!doc.pack?.bones?.length)
++            return {
++                ok: false,
++                message:
++                    "This project was saved by an older version. Open it once, press Save, then import it again.",
++            };
++        const images: Record<string, string> = { ...(doc.textures ?? {}) };
++        for (const p of doc.parts) if ("dataURL" in p && p.dataURL && "texture" in p) images[p.texture] = p.dataURL;
++        const name = file.name.replace(/\.json$/i, "") || "character";
++        return { ok: true, name, pack: { ...doc.pack, images } };
++    } catch (e) {
++        console.error(e);
++        return { ok: false, message: "Could not read that file." };
++    }
++}
++
+ // ---------- apply / load ----------
+ 
+ /** Set a stable saved id on an object. Does not touch the registry. */
+diff --git a/src/store/nla-store.ts b/src/store/nla-store.ts
+index 03a6173..6b7a3b3 100644
+--- a/src/store/nla-store.ts
++++ b/src/store/nla-store.ts
+@@ -26,7 +26,10 @@ import {
+     type CamKey,
+     DEFAULT_FOLLOW,
+     type CamFollow,
++    type CastMember,
+ } from "../game/game-components/nla";
++import { packOf } from "../game/game-components/cast";
++import type { ExportData } from "../export/format";
+ 
+ /** ids of the root bones (the character's own move is added to them). The IK target / pole markers are root bones too: they are world points and travel with the character. */
+ export function rootIds(): string[] {
+@@ -72,6 +75,14 @@ type NlaStore = {
+     selectedTrack: string | null;
+     /** the selected key of the character / camera rows */
+     selectedKey: { lane: "actor" | "camera"; id: string } | null;
++    /** which character the "Character" row, the camera view's character tool and + track act on: a cast id, null = this project's own */
++    selectedActor: string | null;
++    selectActor: (id: string | null) => void;
++    /** put an imported character (its pack) into the selected sequence */
++    addCast: (name: string, pack: ExportData, source: string) => string | null;
++    removeCast: (id: string) => void;
++    updateCast: (id: string, patch: Partial<Pick<CastMember, "name" | "hidden">>) => void;
++    moveCast: (id: string, dir: -1 | 1) => void;
+     /** the camera view's tool and axis lock */
+     tool: "character" | "camera";
+     axis: "free" | "x" | "y";
+@@ -89,7 +100,7 @@ type NlaStore = {
+     remove: (id: string) => void;
+     duplicate: (id: string) => void;
+     update: (id: string, patch: Partial<Omit<Sequence, "id" | "tracks">>) => void;
+-    addTrack: () => void;
++    addTrack: (cast?: string | null) => void;
+     removeTrack: (trackId: string) => void;
+     updateTrack: (trackId: string, patch: Partial<Omit<NlaTrack, "id" | "strips">>) => void;
+     moveTrack: (trackId: string, dir: -1 | 1) => void;
+@@ -142,12 +153,25 @@ export const newSequence = (name: string): Sequence => ({
+ 
+ const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+ 
++const normalizeMoves = (list: ActorKey[] | undefined): ActorKey[] =>
++    (list ?? []).map((k) => ({
++        id: k.id ?? newId("ak"),
++        frame: num(k.frame, 0),
++        x: num(k.x, 0),
++        y: num(k.y, 0),
++        rot: num(k.rot, 0),
++        scale: Math.max(0.05, num(k.scale, 1)),
++        flip: !!k.flip,
++        interp: k.interp ?? "linear",
++    }));
++
+ /** make strips of loaded / older data complete and sane */
+ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+     const tracks = (raw.tracks ?? []).map((t, ti) => ({
+         id: t.id ?? newId("nt"),
+         name: t.name ?? `Track ${ti + 1}`,
+         mute: !!t.mute,
++        ...(typeof t.cast === "string" ? { cast: t.cast } : {}),
+         strips: (t.strips ?? []).map((s) => ({
+             id: s.id ?? newId("st"),
+             anim: String(s.anim ?? ""),
+@@ -170,16 +194,21 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+         fps: Math.min(240, Math.max(1, Math.round(num(raw.fps, 24)))),
+         loop: raw.loop !== false,
+         tracks: tracks.length ? tracks : [newTrack("Track 1")],
+-        actor: (raw.actor ?? []).map((k) => ({
+-            id: k.id ?? newId("ak"),
+-            frame: num(k.frame, 0),
+-            x: num(k.x, 0),
+-            y: num(k.y, 0),
+-            rot: num(k.rot, 0),
+-            scale: Math.max(0.05, num(k.scale, 1)),
+-            flip: !!k.flip,
+-            interp: k.interp ?? "linear",
+-        })),
++        actor: normalizeMoves(raw.actor),
++        ...(raw.cast?.length
++            ? {
++                  cast: raw.cast
++                      .filter((c) => c && c.pack)
++                      .map((c, ci) => ({
++                          id: c.id ?? newId("cast"),
++                          name: c.name || `character ${ci + 1}`,
++                          pack: c.pack,
++                          move: normalizeMoves(c.move),
++                          hidden: !!c.hidden,
++                          source: c.source ?? "",
++                      })),
++              }
++            : {}),
+         camera: (raw.camera ?? []).map((k) => ({
+             id: k.id ?? newId("ck"),
+             frame: num(k.frame, 0),
+@@ -217,6 +246,14 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+     };
+ }
+ 
++/** the move keys of a character (null = this project's own) */
++const moveList = (q: Sequence, actor: string | null): ActorKey[] =>
++    actor ? ((q.cast ?? []).find((c) => c.id === actor)?.move ?? []) : q.actor;
++const withMove = (q: Sequence, actor: string | null, fn: (l: ActorKey[]) => ActorKey[]): Sequence =>
++    actor
++        ? { ...q, cast: (q.cast ?? []).map((c) => (c.id === actor ? { ...c, move: fn(c.move) } : c)) }
++        : { ...q, actor: fn(q.actor) };
++
+ const freeName = (list: Sequence[], base: string, skip?: string) => {
+     const used = new Set(list.filter((s) => s.id !== skip).map((s) => s.name));
+     let n = base;
+@@ -287,6 +324,49 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         selectedStrip: null,
+         selectedTrack: null,
+         selectedKey: null,
++        selectedActor: null,
++        selectActor: (selectedActor) => set({ selectedActor, selectedKey: null }),
++        addCast: (name, pack, source) => {
++            const q = current(get());
++            if (!q) return null;
++            const names = new Set((q.cast ?? []).map((c) => c.name));
++            let nm = name || "character";
++            for (let i = 2; names.has(nm); i++) nm = `${name || "character"} ${i}`;
++            const member: CastMember = { id: newId("cast"), name: nm, pack, move: [], hidden: false, source };
++            const track = newTrack(`${nm} 1`);
++            track.cast = member.id;
++            edit((s) => ({ ...s, cast: [...(s.cast ?? []), member], tracks: [track, ...s.tracks] }));
++            set({ selectedActor: member.id, selectedTrack: track.id });
++            return member.id;
++        },
++        removeCast: (id) => {
++            edit((q) => {
++                const tracks = q.tracks.filter((t) => t.cast !== id);
++                return {
++                    ...q,
++                    cast: (q.cast ?? []).filter((c) => c.id !== id),
++                    tracks: tracks.length ? tracks : [newTrack("Track 1")],
++                    follow: q.follow.target === `cast:${id}` ? { ...q.follow, on: false, target: "" } : q.follow,
++                };
++            });
++            set((s) => ({
++                selectedActor: s.selectedActor === id ? null : s.selectedActor,
++                selectedStrip: null,
++                selectedTrack: null,
++                selectedKey: null,
++            }));
++        },
++        updateCast: (id, patch) =>
++            edit((q) => ({ ...q, cast: (q.cast ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
++        moveCast: (id, dir) =>
++            edit((q) => {
++                const list = [...(q.cast ?? [])];
++                const i = list.findIndex((c) => c.id === id);
++                const j = i + dir;
++                if (i < 0 || j < 0 || j >= list.length) return q;
++                [list[i], list[j]] = [list[j], list[i]];
++                return { ...q, cast: list };
++            }),
+         tool: "character",
+         axis: "free",
+         setTool: (tool) => set({ tool }),
+@@ -312,11 +392,16 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         },
+         select: (selectedId) => {
+             get().stop();
+-            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, frame: 0 });
++            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, selectedActor: null, frame: 0 });
+             show();
+         },
+         selectStrip: (selectedStrip) => set({ selectedStrip }),
+-        selectTrack: (selectedTrack) => set({ selectedTrack }),
++        selectTrack: (selectedTrack) => {
++            const q = current(get());
++            const t = q?.tracks.find((x) => x.id === selectedTrack);
++            // picking a track picks the character it belongs to
++            set(t ? { selectedTrack, selectedActor: t.cast ?? null, selectedKey: null } : { selectedTrack });
++        },
+         add: () => {
+             const q = newSequence(freeName(get().sequences, "sequence"));
+             set((s) => ({ sequences: [...s.sequences, q] }));
+@@ -354,8 +439,12 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+                     return next;
+                 }),
+             })),
+-        addTrack: () =>
+-            edit((q) => ({ ...q, tracks: [newTrack(`Track ${q.tracks.length + 1}`), ...q.tracks] })),
++        addTrack: (cast) =>
++            edit((q) => {
++                const t = newTrack(`Track ${q.tracks.length + 1}`);
++                if (cast) t.cast = cast;
++                return { ...q, tracks: [t, ...q.tracks] };
++            }),
+         removeTrack: (trackId) => {
+             edit((q) => (q.tracks.length <= 1 ? q : { ...q, tracks: q.tracks.filter((t) => t.id !== trackId) }));
+             show();
+@@ -378,9 +467,14 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         addStrip: (anim) => {
+             const st = get();
+             const q = current(st);
+-            const data = liveAnimations()[anim];
+-            if (!q || !data) return;
+-            const track = q.tracks.find((t) => t.id === st.selectedTrack) ?? q.tracks[q.tracks.length - 1];
++            if (!q) return;
++            const track =
++                q.tracks.find((t) => t.id === st.selectedTrack) ??
++                q.tracks.find((t) => (t.cast ?? null) === st.selectedActor) ??
++                q.tracks[q.tracks.length - 1];
++            const member = track.cast ? q.cast?.find((c) => c.id === track.cast) : undefined;
++            const data = member ? packOf(member).animations?.[anim] : liveAnimations()[anim];
++            if (!data) return;
+             const strip: Strip = {
+                 id: newId("st"),
+                 anim,
+@@ -418,6 +512,8 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             const to = q.tracks.find((t) => t.id === trackId);
+             const old = from?.strips.find((s) => s.id === id);
+             if (!from || !to || !old) return false;
++            // a strip plays its own character's animations: it stays on that character's tracks
++            if (from.cast !== to.cast) return false;
+             const next: Strip = { ...old, ...patch };
+             next.start = Math.max(0, next.start);
+             next.outF = Math.max(next.inF + 1, next.outF);
+@@ -464,8 +560,10 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             const q = current(get());
+             if (!q) return;
+             const f = Math.round(frame);
+-            const at = q.actor.find((k) => k.frame === f);
+-            const base = actorAt(q.actor, f) ?? { x: 0, y: 0, rot: 0, scale: 1, flip: false, interp: "linear" as const };
++            const sel = get().selectedActor;
++            const list = moveList(q, sel);
++            const at = list.find((k) => k.frame === f);
++            const base = actorAt(list, f) ?? { x: 0, y: 0, rot: 0, scale: 1, flip: false, interp: "linear" as const };
+             const next: ActorKey = {
+                 id: at?.id ?? newId("ak"),
+                 frame: f,
+@@ -477,10 +575,9 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+                 interp: at?.interp ?? "linear",
+                 ...patch,
+             };
+-            edit((s) => ({
+-                ...s,
+-                actor: [...s.actor.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
+-            }));
++            edit((s) =>
++                withMove(s, sel, (l) => [...l.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame)),
++            );
+             set({ selectedKey: { lane: "actor", id: next.id } });
+             show();
+         },
+@@ -506,9 +603,10 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             set({ selectedKey: { lane: "camera", id: next.id } });
+         },
+         updateKey: (lane, id, patch) => {
++            const sel = get().selectedActor;
+             edit((q) => {
+                 const key = lane === "actor" ? "actor" : "camera";
+-                const list = q[key] as (ActorKey & CamKey)[];
++                const list = (lane === "actor" ? moveList(q, sel) : q.camera) as (ActorKey & CamKey)[];
+                 const old = list.find((k) => k.id === id);
+                 if (!old) return q;
+                 const next = { ...old, ...patch };
+@@ -518,12 +616,17 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+                 const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
+                     (a, b) => a.frame - b.frame,
+                 );
+-                return { ...q, [key]: merged };
++                return lane === "actor" ? withMove(q, sel, () => merged) : { ...q, [key]: merged };
+             });
+             show();
+         },
+         removeKey: (lane, id) => {
+-            edit((q) => (lane === "actor" ? { ...q, actor: q.actor.filter((k) => k.id !== id) } : { ...q, camera: q.camera.filter((k) => k.id !== id) }));
++            const sel = get().selectedActor;
++            edit((q) =>
++                lane === "actor"
++                    ? withMove(q, sel, (l) => l.filter((k) => k.id !== id))
++                    : { ...q, camera: q.camera.filter((k) => k.id !== id) },
++            );
+             set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
+             show();
+         },
+@@ -654,7 +757,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             undoStack.length = 0;
+             redoStack.length = 0;
+             restoring = true;
+-            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, frame: 0, undoN: 0, redoN: 0 });
++            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, selectedActor: null, frame: 0, undoN: 0, redoN: 0 });
+             restoring = false;
+         },
+     };
+@@ -665,10 +768,14 @@ animHooks.renamed.push((from, to) =>
+     useNlaStore.setState((s) => ({
+         sequences: s.sequences.map((q) => ({
+             ...q,
+-            tracks: q.tracks.map((t) => ({
+-                ...t,
+-                strips: t.strips.map((st) => (st.anim === from ? { ...st, anim: to } : st)),
+-            })),
++            tracks: q.tracks.map((t) =>
++                t.cast
++                    ? t
++                    : {
++                          ...t,
++                          strips: t.strips.map((st) => (st.anim === from ? { ...st, anim: to } : st)),
++                      },
++            ),
+         })),
+     })),
+ );

@@ -33,7 +33,8 @@ export type Strip = {
     mute: boolean;
 };
 
-export type NlaTrack = { id: string; name: string; mute: boolean; strips: Strip[] };
+/** `cast` = the id of the imported character whose animations the strips play; missing = this project's own character */
+export type NlaTrack = { id: string; name: string; mute: boolean; strips: Strip[]; cast?: string };
 
 /** a keyed move of the whole character (added to its root bones; IK targets move with it) */
 export type ActorKey = {
@@ -46,6 +47,20 @@ export type ActorKey = {
     scale: number;
     /** mirrored left-right in the shot (holds until the next key) */
     flip: boolean;
+    interp: Interp;
+};
+/**
+ * A key of a bone override on an imported character: what the bone does at `frame` INSTEAD of its animation
+ * (rotation / x / y added to the setup pose, like an animation's own offsets), blended in by `mix` (0 = the
+ * animation, 1 = this). The override only acts between its first and last key, so key a "release" (mix 0) to fade out.
+ */
+export type BoneKey = {
+    id: string;
+    frame: number;
+    rot: number;
+    x: number;
+    y: number;
+    mix: number;
     interp: Interp;
 };
 /** a keyed camera: the world point in the middle of the shot, zoom, roll (radians) */
@@ -68,6 +83,24 @@ export type BgLayer = {
     hidden: boolean;
 };
 
+/**
+ * A character imported into the movie from a saved project. It carries its own copy of the rig and animations
+ * (`pack`, the same data a game export holds), so the movie plays even if the original project changes or is gone.
+ */
+export type CastMember = {
+    id: string;
+    name: string;
+    /** the rig, parts, animations and pictures (ExportData); typed loosely so this file stays light */
+    pack: unknown;
+    /** keyed moves of the whole character in the shot */
+    move: ActorKey[];
+    /** bone overrides keyed over the animation (bone name -> keys sorted by frame; missing = none) */
+    bones?: Record<string, BoneKey[]>;
+    hidden: boolean;
+    /** the project file it came from (for the list only) */
+    source: string;
+};
+
 export type Sequence = {
     id: string;
     name: string;
@@ -75,6 +108,8 @@ export type Sequence = {
     loop: boolean;
     tracks: NlaTrack[];
     actor: ActorKey[];
+    /** imported characters, drawn in this order after the project's own character (missing = none) */
+    cast?: CastMember[];
     camera: CamKey[];
     follow: CamFollow;
     bg: { color: string; layers: BgLayer[] };
@@ -146,6 +181,7 @@ export function sequenceEnd(seq: Sequence): number {
     let end = 0;
     for (const k of seq.actor ?? []) end = Math.max(end, k.frame);
     for (const k of seq.camera ?? []) end = Math.max(end, k.frame);
+    for (const c of seq.cast ?? []) for (const k of c.move) end = Math.max(end, k.frame);
     for (const t of seq.tracks) for (const s of t.strips) end = Math.max(end, stripEnd(s));
     return Math.max(1, Math.ceil(end - EPS));
 }
@@ -183,7 +219,7 @@ export function evaluate(
     roots: string[] = [],
 ): Evaluated {
     const out: Evaluated = { bones: {}, iks: {}, looks: {} };
-    const sololess = seq.tracks;
+    const sololess = seq.tracks.filter((t) => !t.cast);
     // bottom track first, so the top one ends up on top
     for (let ti = sololess.length - 1; ti >= 0; ti--) {
         const track = sololess[ti];
@@ -320,7 +356,7 @@ export function bakeSequence(
     const events: AnimEvent[] = [];
     const fx: FxClip[] = [];
     seq.tracks.forEach((t) => {
-        if (t.mute) return;
+        if (t.mute || t.cast) return;
         for (const s of t.strips) {
             const data = anims[s.anim];
             if (s.mute || !data) continue;

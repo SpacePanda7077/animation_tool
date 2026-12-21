@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Btn, Field, Num, inputCls } from "./nla-ui";
-import { NlaBackground, NlaCamera, NlaKeyPanel, NlaOutput } from "./NlaPanels";
+import { NlaBackground, NlaCamera, NlaCast, NlaKeyPanel, NlaOutput } from "./NlaPanels";
+import { packAnimations } from "../../game/game-components/cast";
 import { cameraOf } from "../../export/nla-render";
 import { bakedOf, useNlaStore } from "../../store/nla-store";
 import { useAnimationStore } from "../../game/game-components/animation";
@@ -11,6 +12,7 @@ import {
     sequenceEnd,
     stripEnd,
     stripLength,
+    type NlaTrack,
     type Sequence,
     type Strip,
 } from "../../game/game-components/nla";
@@ -32,7 +34,7 @@ type Drag =
     | { kind: "move"; id: string; x0: number; start0: number; moved: boolean }
     | { kind: "left"; id: string; x0: number; s0: Strip }
     | { kind: "right"; id: string; x0: number; s0: Strip; animEnd: number }
-    | { kind: "key"; lane: "actor" | "camera"; id: string; x0: number; f0: number }
+    | { kind: "key"; lane: "actor" | "camera" | "bone"; id: string; x0: number; f0: number }
     | { kind: "scrub" };
 
 export default function NlaEditor() {
@@ -50,7 +52,8 @@ export default function NlaEditor() {
     const layout = useLayoutStore();
     const [ppf, setPpf] = useState(8);
     const [notice, setNotice] = useState("");
-    const [tab, setTab] = useState<"strip" | "bg" | "out" | "cam">("strip");
+    const [tab, setTab] = useState<"strip" | "cast" | "bg" | "out" | "cam">("strip");
+    const selectedActor = useNlaStore((s) => s.selectedActor);
     const selectedKey = useNlaStore((s) => s.selectedKey);
     const undoN = useNlaStore((s) => s.undoN);
     const redoN = useNlaStore((s) => s.redoN);
@@ -176,6 +179,25 @@ export default function NlaEditor() {
         : [...Object.keys(animations), currentName];
     const strip = seq?.tracks.flatMap((t) => t.strips).find((s) => s.id === selectedStrip);
     const animEndOf = (name: string) => (name === currentName ? liveEnd : (animations[name]?.end ?? 1));
+    // imported characters play the animations of their own pack
+    const castOf = (t?: NlaTrack) => (t?.cast ? seq?.cast?.find((c) => c.id === t.cast) : undefined);
+    const namesFor = (t?: NlaTrack) => {
+        const m = castOf(t);
+        return m ? packAnimations(m).map((a) => a.name) : names;
+    };
+    const animEndFor = (t: NlaTrack | undefined, name: string) => {
+        const m = castOf(t);
+        return m ? (packAnimations(m).find((a) => a.name === name)?.end ?? 1) : animEndOf(name);
+    };
+    const selectedBone = useNlaStore((s) => s.selectedBone);
+    const selCast = seq && selectedActor ? seq.cast?.find((c) => c.id === selectedActor) : undefined;
+    /** the track a new strip goes on: the selected one, else the first of the selected character */
+    const addTrackOf =
+        seq?.tracks.find((t) => t.id === selectedTrack) ?? seq?.tracks.find((t) => (t.cast ?? null) === selectedActor);
+    /** the key rows above the tracks (the bone row appears while a bone of an imported character is picked) */
+    const lanes: ("actor" | "bone" | "camera")[] = selCast && selectedBone ? ["actor", "bone", "camera"] : ["actor", "camera"];
+    const stripTrack = strip ? seq?.tracks.find((t) => t.strips.some((s) => s.id === strip.id)) : undefined;
+    const stripNames = namesFor(stripTrack);
     const labelStep = ppf >= 14 ? 5 : ppf >= 7 ? 10 : ppf >= 3.5 ? 20 : 50;
     const labels: number[] = [];
     for (let f = 0; f <= Math.max(end + 30, 60); f += labelStep) labels.push(f);
@@ -206,7 +228,7 @@ export default function NlaEditor() {
             >
                 {/* ---------- controls ---------- */}
                 <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 border-b border-[#5a5555] text-sm">
-                    <span className="font-semibold">Sequence</span>
+                    <span className="font-semibold">Movie</span>
                     <select
                         className="bg-[#1f1d1d] text-xs rounded px-1 py-1 border border-[#5a5555]"
                         value={selectedId ?? ""}
@@ -290,7 +312,7 @@ export default function NlaEditor() {
                         onChange={(e) => e.target.value && st().addStrip(e.target.value)}
                     >
                         <option value="">+ add strip…</option>
-                        {names.map((n) => (
+                        {namesFor(addTrackOf).map((n) => (
                             <option key={n} value={n}>
                                 {n}
                             </option>
@@ -310,7 +332,11 @@ export default function NlaEditor() {
                     >
                         split
                     </Btn>
-                    <Btn title="Add a track on top" disabled={!seq} onClick={() => st().addTrack()}>
+                    <Btn
+                        title={`Add a track on top${selCast ? ` for ${selCast.name}` : ""}`}
+                        disabled={!seq}
+                        onClick={() => st().addTrack(selectedActor)}
+                    >
                         + track
                     </Btn>
                     <Btn
@@ -347,20 +373,29 @@ export default function NlaEditor() {
                     {seq && (
                         <div className="flex flex-col shrink-0 border-r border-[#5a5555]" style={{ width: HEAD_W }}>
                             <div style={{ height: RULER_H }} className="border-b border-[#5a5555]" />
-                            {(["actor", "camera"] as const).map((lane) => (
+                            {lanes.map((lane) => (
                                 <div
                                     key={lane}
                                     className="flex items-center px-2 text-[11px] text-[#c9c3c3] border-b border-[#3a3535] bg-[#262424]"
                                     style={{ height: KEY_H }}
-                                    title={lane === "actor" ? "Keys that move the whole character (drag it in the camera view)" : "Keys of the camera (move / zoom it in the camera view)"}
+                                    title={
+                                        lane === "actor"
+                                            ? "Keys that move the whole character (drag it in the camera view)"
+                                            : lane === "bone"
+                                              ? "Keys that take this bone over from its animation (use the bone tool in the camera view)"
+                                              : "Keys of the camera (move / zoom it in the camera view)"
+                                    }
                                 >
-                                    <span className="flex-1">{lane === "actor" ? "🧍 Character" : "🎥 Camera"}</span>
+                                    <span className="flex-1 truncate">
+                                        {lane === "actor" ? `🧍 ${selCast?.name ?? "Character"}` : lane === "bone" ? `🦴 ${selectedBone}` : "🎥 Camera"}
+                                    </span>
                                     <button
                                         className="text-[11px] px-1.5 rounded bg-[#4a4545] hover:bg-[#5d5757] text-white cursor-pointer"
                                         title="Add a key on the playhead frame with the current values (no dragging needed)"
                                         onClick={() => {
                                             const f = Math.round(st().frame);
                                             if (lane === "actor") st().setActor(f, {});
+                                            else if (lane === "bone" && selectedBone) st().setBoneKey(f, selectedBone, {});
                                             else if (seq) st().setCamera(f, {}, cameraOf(seq, bakedOf(seq), f, seq.width, seq.height));
                                         }}
                                     >
@@ -376,7 +411,10 @@ export default function NlaEditor() {
                                         className={`flex items-center gap-1 px-1 border-b border-[#3a3535] cursor-pointer ${
                                             selectedTrack === t.id ? "bg-[#3a3535]" : ""
                                         }`}
-                                        style={{ height: ROW_H }}
+                                        style={{
+                                            height: ROW_H,
+                                            borderLeft: t.cast ? `3px solid hsl(${hue(t.cast)} 55% 55%)` : undefined,
+                                        }}
                                     >
                                         <input
                                             className="bg-transparent text-xs w-full min-w-0 outline-none"
@@ -452,7 +490,7 @@ export default function NlaEditor() {
                                 </div>
 
                                 {/* character + camera keys */}
-                                {(["actor", "camera"] as const).map((lane) => (
+                                {lanes.map((lane) => (
                                     <div
                                         key={lane}
                                         className="relative border-b border-[#3a3535] bg-[#262424]"
@@ -463,14 +501,21 @@ export default function NlaEditor() {
                                             className="absolute top-0 bottom-0 w-px bg-[#ff5252] pointer-events-none"
                                             style={{ left: PAD + frame * ppf }}
                                         />
-                                        {(lane === "actor" ? seq.actor : seq.camera).map((k) => {
+                                        {(lane === "actor"
+                                            ? selCast
+                                                ? selCast.move
+                                                : seq.actor
+                                            : lane === "bone"
+                                              ? (selCast?.bones?.[selectedBone ?? ""] ?? [])
+                                              : seq.camera
+                                        ).map((k) => {
                                             const sel = selectedKey?.id === k.id;
                                             return (
                                                 <div
                                                     key={k.id}
                                                     title={`frame ${k.frame}`}
                                                     className={`absolute top-1/2 w-3 h-3 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize ${
-                                                        lane === "actor" ? "bg-[#6fc3ff]" : "bg-[#ff9f6f]"
+                                                        lane === "actor" ? "bg-[#6fc3ff]" : lane === "bone" ? "bg-[#8be28b]" : "bg-[#ff9f6f]"
                                                     } ${sel ? "ring-2 ring-white" : "border border-black"}`}
                                                     style={{ left: PAD + k.frame * ppf }}
                                                     onPointerDown={(e) => {
@@ -502,7 +547,9 @@ export default function NlaEditor() {
                                             }}
                                         >
                                             {t.strips.map((s) => {
-                                                const known = !!animations[s.anim] || s.anim === currentName;
+                                                const known = t.cast
+                                                    ? !!castOf(t) && packAnimations(castOf(t)!).some((a) => a.name === s.anim)
+                                                    : !!animations[s.anim] || s.anim === currentName;
                                                 const x = PAD + s.start * ppf;
                                                 const w = Math.max(6, stripLength(s) * ppf);
                                                 const h = hue(s.anim);
@@ -587,7 +634,7 @@ export default function NlaEditor() {
                                                                     id: s.id,
                                                                     x0: e.clientX,
                                                                     s0: { ...s },
-                                                                    animEnd: animEndOf(s.anim),
+                                                                    animEnd: animEndFor(t, s.anim),
                                                                 };
                                                             }}
                                                         />
@@ -611,11 +658,14 @@ export default function NlaEditor() {
                     <div className="shrink-0 w-60 border-l border-[#5a5555] p-2 overflow-auto flex flex-col gap-1.5">
                         <div className="flex gap-1 mb-1">
                             <Btn active={tab === "strip"} onClick={() => setTab("strip")}>strip</Btn>
+                            <Btn active={tab === "cast"} onClick={() => setTab("cast")}>characters</Btn>
                             <Btn active={tab === "bg"} onClick={() => setTab("bg")}>background</Btn>
                             <Btn active={tab === "cam"} onClick={() => setTab("cam")}>camera</Btn>
                             <Btn active={tab === "out"} onClick={() => setTab("out")}>output</Btn>
                         </div>
-                        {tab === "cam" && seq ? (
+                        {tab === "cast" && seq ? (
+                            <NlaCast seq={seq} />
+                        ) : tab === "cam" && seq ? (
                             <NlaCamera seq={seq} />
                         ) : tab === "bg" && seq ? (
                             <NlaBackground seq={seq} />
@@ -634,12 +684,12 @@ export default function NlaEditor() {
                                             patch({
                                                 anim: e.target.value,
                                                 inF: 0,
-                                                outF: Math.max(1, animEndOf(e.target.value)),
+                                                outF: Math.max(1, animEndFor(stripTrack, e.target.value)),
                                             })
                                         }
                                     >
-                                        {!names.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>}
-                                        {names.map((n) => (
+                                        {!stripNames.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>}
+                                        {stripNames.map((n) => (
                                             <option key={n} value={n}>
                                                 {n}
                                             </option>

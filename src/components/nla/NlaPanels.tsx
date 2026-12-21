@@ -3,19 +3,25 @@ import { useObjectsStore } from "../../store/object-store";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
 import { useNlaStore } from "../../store/nla-store";
 import { Btn, Field, Num, inputCls } from "./nla-ui";
-import type { Sequence } from "../../game/game-components/nla";
+import type { CastMember, Sequence } from "../../game/game-components/nla";
+import { packOf } from "../../game/game-components/cast";
 import { prepareShot, sequenceGif } from "../../export/nla-render";
 import { recordVideoLazy, videoFormats } from "../../export/video-export";
 import { saveBlob } from "../../export/image-export";
+import { readCharacterFile } from "../../game/game-components/project";
 
 const st = () => useNlaStore.getState();
 
 /** the selected key of the character / camera rows */
 export function NlaKeyPanel({ seq }: { seq: Sequence }) {
     const sel = useNlaStore((s) => s.selectedKey);
+    const actorId = useNlaStore((s) => s.selectedActor);
+    const boneName = useNlaStore((s) => s.selectedBone);
     const key =
-        sel?.lane === "actor"
-            ? seq.actor.find((k) => k.id === sel.id)
+        sel?.lane === "bone"
+            ? (seq.cast ?? []).find((c) => c.id === actorId)?.bones?.[boneName ?? ""]?.find((k) => k.id === sel.id)
+            : sel?.lane === "actor"
+            ? (actorId ? (seq.cast ?? []).find((c) => c.id === actorId)?.move : seq.actor)?.find((k) => k.id === sel.id)
             : sel?.lane === "camera"
               ? seq.camera.find((k) => k.id === sel.id)
               : undefined;
@@ -23,6 +29,42 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
     const cam = sel.lane === "camera";
     const set = (p: Record<string, unknown>) => st().updateKey(sel.lane, sel.id, p);
     const deg = (r: number) => Math.round(((r * 180) / Math.PI) * 10) / 10;
+    if (sel.lane === "bone") {
+        const bk = key as unknown as { frame: number; x: number; y: number; rot: number; mix: number; interp: string };
+        return (
+            <>
+                <div className="text-xs font-semibold">Bone override: {boneName}</div>
+                <Field label="frame">
+                    <Num value={bk.frame} min={0} onChange={(v) => set({ frame: v })} />
+                </Field>
+                <Field label="turn (deg)">
+                    <Num value={deg(bk.rot)} onChange={(v) => set({ rot: (v * Math.PI) / 180 })} />
+                </Field>
+                <Field label="x">
+                    <Num value={bk.x} onChange={(v) => set({ x: v })} />
+                </Field>
+                <Field label="y">
+                    <Num value={bk.y} onChange={(v) => set({ y: v })} />
+                </Field>
+                <Field label="override">
+                    <Num value={bk.mix} min={0} max={1} step={0.1} onChange={(v) => set({ mix: v })} />
+                </Field>
+                <div className="text-[11px] text-[#878080] leading-relaxed">
+                    1 = this pose instead of the animation, 0 = the animation. Turn / x / y are added to the bone's setup
+                    pose, like the animation's own values. The override only acts between its first and last key: add a key
+                    with 0 to let go.
+                </div>
+                <Field label="to next">
+                    <select className={inputCls} value={bk.interp} onChange={(e) => set({ interp: e.target.value })}>
+                        <option value="linear">Linear</option>
+                        <option value="smooth">Smooth</option>
+                        <option value="step">Hold</option>
+                    </select>
+                </Field>
+                <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
+            </>
+        );
+    }
     return (
         <>
             <div className="text-xs font-semibold">{cam ? "Camera key" : "Character key"}</div>
@@ -87,7 +129,12 @@ export function NlaCamera({ seq }: { seq: Sequence }) {
             </label>
             <Field label="target">
                 <select className={inputCls} value={f.target} onChange={(e) => st().setFollow({ target: e.target.value })}>
-                    <option value="">The character (root bone)</option>
+                    <option value="">The project's character (root bone)</option>
+                    {(seq.cast ?? []).map((c) => (
+                        <option key={c.id} value={`cast:${c.id}`}>
+                            {c.name} (imported character)
+                        </option>
+                    ))}
                     {bones.map((b) => (
                         <option key={b.id} value={b.id}>
                             {b.name}
@@ -281,6 +328,179 @@ export function NlaOutput({ seq }: { seq: Sequence }) {
             <div className="text-[11px] text-[#878080] leading-relaxed">
                 The video is {Math.round(seq.width * scale)}×{Math.round(seq.height * scale)} at {seq.fps} fps and takes as long as the sequence to record.
             </div>
+        </>
+    );
+}
+
+/** the characters of the movie: import saved projects, pick which one the Character row / camera view act on */
+export function NlaCast({ seq }: { seq: Sequence }) {
+    const selectedActor = useNlaStore((s) => s.selectedActor);
+    const input = useRef<HTMLInputElement>(null);
+    const [msg, setMsg] = useState("");
+    const cast = seq.cast ?? [];
+
+    const importFiles = async (files: FileList | null) => {
+        if (!files?.length) return;
+        const problems: string[] = [];
+        for (const file of Array.from(files)) {
+            const r = await readCharacterFile(file);
+            if (!r.ok) {
+                problems.push(`${file.name}: ${r.message}`);
+                continue;
+            }
+            st().addCast(r.name, r.pack, file.name);
+        }
+        setMsg(problems.join("  "));
+        if (input.current) input.current.value = "";
+    };
+
+    const row = (id: string | null, label: string, extra?: React.ReactNode) => (
+        <div
+            key={id ?? "own"}
+            onClick={() => st().selectActor(id)}
+            className={`flex items-center gap-1 rounded px-1.5 py-1 cursor-pointer border ${
+                selectedActor === id ? "border-[#ffd54f] bg-[#3a3535]" : "border-[#3a3535]"
+            }`}
+        >
+            <span className="flex-1 truncate text-xs">{label}</span>
+            {extra}
+        </div>
+    );
+
+    return (
+        <>
+            <div className="text-xs font-semibold">Characters</div>
+            <div className="text-[11px] text-[#878080] leading-relaxed">
+                Import characters you saved with Save. The movie keeps its own copy of each, so it still plays if the project
+                changes or is deleted. Each character gets its own tracks and its own move row; pick one here (or click one of
+                its tracks) to move it in the camera view.
+            </div>
+            {row(null, "this project's character")}
+            {cast.map((c, i) =>
+                row(
+                    c.id,
+                    `${c.hidden ? "(hidden) " : ""}${c.name}`,
+                    <>
+                        <button
+                            title="Show / hide this character in the movie"
+                            className="text-[10px] px-1 rounded bg-[#4a4545]"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                st().updateCast(c.id, { hidden: !c.hidden });
+                            }}
+                        >
+                            {c.hidden ? "show" : "hide"}
+                        </button>
+                        <button
+                            title="Draw later (in front)"
+                            className="text-[10px] px-1 rounded bg-[#4a4545] disabled:opacity-30"
+                            disabled={i === cast.length - 1}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                st().moveCast(c.id, 1);
+                            }}
+                        >
+                            ▲
+                        </button>
+                        <button
+                            title="Draw earlier (behind)"
+                            className="text-[10px] px-1 rounded bg-[#4a4545] disabled:opacity-30"
+                            disabled={i === 0}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                st().moveCast(c.id, -1);
+                            }}
+                        >
+                            ▼
+                        </button>
+                        <button
+                            title="Remove this character and its tracks"
+                            className="text-[10px] px-1 rounded bg-[#4a4545]"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                if (confirm(`Remove "${c.name}" and its tracks from the movie?`)) st().removeCast(c.id);
+                            }}
+                        >
+                            ✕
+                        </button>
+                    </>,
+                ),
+            )}
+            {selectedActor && cast.find((c) => c.id === selectedActor) && <NlaBones member={cast.find((c) => c.id === selectedActor)!} />}
+            {selectedActor && cast.find((c) => c.id === selectedActor) && (
+                <Field label="name">
+                    <input
+                        className={inputCls}
+                        key={selectedActor}
+                        defaultValue={cast.find((c) => c.id === selectedActor)!.name}
+                        onBlur={(e) => e.target.value && st().updateCast(selectedActor, { name: e.target.value })}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter") e.currentTarget.blur();
+                            e.stopPropagation();
+                        }}
+                    />
+                </Field>
+            )}
+            <input
+                ref={input}
+                type="file"
+                accept=".json,application/json"
+                multiple
+                className="hidden"
+                onChange={(e) => void importFiles(e.target.files)}
+            />
+            <Btn title="Pick one or more saved project files (.json)" disabled={false} onClick={() => input.current?.click()}>
+                + import character…
+            </Btn>
+            {msg && <div className="text-[11px] text-[#ff9a9a] leading-relaxed">{msg}</div>}
+        </>
+    );
+}
+
+/** override a bone of an imported character and key it, on top of the animation */
+function NlaBones({ member }: { member: CastMember }) {
+    const bone = useNlaStore((s) => s.selectedBone);
+    const bones = packOf(member).bones ?? [];
+    const keyed = member.bones ?? {};
+    const frame = () => Math.round(st().frame);
+    return (
+        <>
+            <div className="text-xs font-semibold mt-1">Bone override</div>
+            <div className="text-[11px] text-[#878080] leading-relaxed">
+                Take a bone over from its animation and key it yourself. Use the camera view's <b>bone</b> tool: click a bone,
+                drag to turn it (Shift = move it). Every drag keys the playhead frame.
+            </div>
+            <Field label="bone">
+                <select
+                    className={inputCls}
+                    value={bone ?? ""}
+                    onChange={(e) => st().selectBone(e.target.value || null)}
+                >
+                    <option value="">(none)</option>
+                    {bones.map((b) => (
+                        <option key={b.name} value={b.name}>
+                            {keyed[b.name]?.length ? "● " : ""}
+                            {b.name}
+                        </option>
+                    ))}
+                </select>
+            </Field>
+            {bone && (
+                <div className="flex flex-wrap gap-1">
+                    <Btn title="Key the bone's pose on the playhead frame, as it is now" onClick={() => st().setBoneKey(frame(), bone, {})}>
+                        key here
+                    </Btn>
+                    <Btn
+                        title="Key 'let go' on the playhead frame: from here the animation takes the bone back"
+                        onClick={() => st().setBoneKey(frame(), bone, { mix: 0 })}
+                    >
+                        release here
+                    </Btn>
+                    <Btn title="Remove every override key of this bone" disabled={!keyed[bone]?.length} onClick={() => st().clearBone(bone)}>
+                        clear
+                    </Btn>
+                </div>
+            )}
         </>
     );
 }

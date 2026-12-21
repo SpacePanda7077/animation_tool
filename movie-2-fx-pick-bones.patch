@@ -1,0 +1,1100 @@
+From bf282267cf516f5275390c9c95e2bfaaea7aeac1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 13:42:04 +0100
+Subject: [PATCH] Movie: effects for imported characters, click to select, bone
+ overrides with keys
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/components/nla/NlaEditor.tsx   |  33 ++++--
+ src/components/nla/NlaPanels.tsx   |  93 ++++++++++++++++-
+ src/components/nla/NlaViewport.tsx | 110 +++++++++++++++++++-
+ src/effects/cast-fx.ts             | 157 +++++++++++++++++++++++++++++
+ src/effects/player.ts              |  19 +++-
+ src/export/nla-render.ts           | 101 ++++++++++++++++++-
+ src/game/game-components/cast.ts   |  35 ++++++-
+ src/game/game-components/nla.ts    |  16 +++
+ src/store/nla-store.ts             | 145 ++++++++++++++++++++++++--
+ 9 files changed, 677 insertions(+), 32 deletions(-)
+ create mode 100644 src/effects/cast-fx.ts
+
+diff --git a/src/components/nla/NlaEditor.tsx b/src/components/nla/NlaEditor.tsx
+index e4f74e9..70b74fe 100644
+--- a/src/components/nla/NlaEditor.tsx
++++ b/src/components/nla/NlaEditor.tsx
+@@ -34,7 +34,7 @@ type Drag =
+     | { kind: "move"; id: string; x0: number; start0: number; moved: boolean }
+     | { kind: "left"; id: string; x0: number; s0: Strip }
+     | { kind: "right"; id: string; x0: number; s0: Strip; animEnd: number }
+-    | { kind: "key"; lane: "actor" | "camera"; id: string; x0: number; f0: number }
++    | { kind: "key"; lane: "actor" | "camera" | "bone"; id: string; x0: number; f0: number }
+     | { kind: "scrub" };
+ 
+ export default function NlaEditor() {
+@@ -189,10 +189,13 @@ export default function NlaEditor() {
+         const m = castOf(t);
+         return m ? (packAnimations(m).find((a) => a.name === name)?.end ?? 1) : animEndOf(name);
+     };
++    const selectedBone = useNlaStore((s) => s.selectedBone);
+     const selCast = seq && selectedActor ? seq.cast?.find((c) => c.id === selectedActor) : undefined;
+     /** the track a new strip goes on: the selected one, else the first of the selected character */
+     const addTrackOf =
+         seq?.tracks.find((t) => t.id === selectedTrack) ?? seq?.tracks.find((t) => (t.cast ?? null) === selectedActor);
++    /** the key rows above the tracks (the bone row appears while a bone of an imported character is picked) */
++    const lanes: ("actor" | "bone" | "camera")[] = selCast && selectedBone ? ["actor", "bone", "camera"] : ["actor", "camera"];
+     const stripTrack = strip ? seq?.tracks.find((t) => t.strips.some((s) => s.id === strip.id)) : undefined;
+     const stripNames = namesFor(stripTrack);
+     const labelStep = ppf >= 14 ? 5 : ppf >= 7 ? 10 : ppf >= 3.5 ? 20 : 50;
+@@ -370,20 +373,29 @@ export default function NlaEditor() {
+                     {seq && (
+                         <div className="flex flex-col shrink-0 border-r border-[#5a5555]" style={{ width: HEAD_W }}>
+                             <div style={{ height: RULER_H }} className="border-b border-[#5a5555]" />
+-                            {(["actor", "camera"] as const).map((lane) => (
++                            {lanes.map((lane) => (
+                                 <div
+                                     key={lane}
+                                     className="flex items-center px-2 text-[11px] text-[#c9c3c3] border-b border-[#3a3535] bg-[#262424]"
+                                     style={{ height: KEY_H }}
+-                                    title={lane === "actor" ? "Keys that move the whole character (drag it in the camera view)" : "Keys of the camera (move / zoom it in the camera view)"}
++                                    title={
++                                        lane === "actor"
++                                            ? "Keys that move the whole character (drag it in the camera view)"
++                                            : lane === "bone"
++                                              ? "Keys that take this bone over from its animation (use the bone tool in the camera view)"
++                                              : "Keys of the camera (move / zoom it in the camera view)"
++                                    }
+                                 >
+-                                    <span className="flex-1 truncate">{lane === "actor" ? `🧍 ${selCast?.name ?? "Character"}` : "🎥 Camera"}</span>
++                                    <span className="flex-1 truncate">
++                                        {lane === "actor" ? `🧍 ${selCast?.name ?? "Character"}` : lane === "bone" ? `🦴 ${selectedBone}` : "🎥 Camera"}
++                                    </span>
+                                     <button
+                                         className="text-[11px] px-1.5 rounded bg-[#4a4545] hover:bg-[#5d5757] text-white cursor-pointer"
+                                         title="Add a key on the playhead frame with the current values (no dragging needed)"
+                                         onClick={() => {
+                                             const f = Math.round(st().frame);
+                                             if (lane === "actor") st().setActor(f, {});
++                                            else if (lane === "bone" && selectedBone) st().setBoneKey(f, selectedBone, {});
+                                             else if (seq) st().setCamera(f, {}, cameraOf(seq, bakedOf(seq), f, seq.width, seq.height));
+                                         }}
+                                     >
+@@ -478,7 +490,7 @@ export default function NlaEditor() {
+                                 </div>
+ 
+                                 {/* character + camera keys */}
+-                                {(["actor", "camera"] as const).map((lane) => (
++                                {lanes.map((lane) => (
+                                     <div
+                                         key={lane}
+                                         className="relative border-b border-[#3a3535] bg-[#262424]"
+@@ -489,14 +501,21 @@ export default function NlaEditor() {
+                                             className="absolute top-0 bottom-0 w-px bg-[#ff5252] pointer-events-none"
+                                             style={{ left: PAD + frame * ppf }}
+                                         />
+-                                        {(lane === "actor" ? (selCast ? selCast.move : seq.actor) : seq.camera).map((k) => {
++                                        {(lane === "actor"
++                                            ? selCast
++                                                ? selCast.move
++                                                : seq.actor
++                                            : lane === "bone"
++                                              ? (selCast?.bones?.[selectedBone ?? ""] ?? [])
++                                              : seq.camera
++                                        ).map((k) => {
+                                             const sel = selectedKey?.id === k.id;
+                                             return (
+                                                 <div
+                                                     key={k.id}
+                                                     title={`frame ${k.frame}`}
+                                                     className={`absolute top-1/2 w-3 h-3 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize ${
+-                                                        lane === "actor" ? "bg-[#6fc3ff]" : "bg-[#ff9f6f]"
++                                                        lane === "actor" ? "bg-[#6fc3ff]" : lane === "bone" ? "bg-[#8be28b]" : "bg-[#ff9f6f]"
+                                                     } ${sel ? "ring-2 ring-white" : "border border-black"}`}
+                                                     style={{ left: PAD + k.frame * ppf }}
+                                                     onPointerDown={(e) => {
+diff --git a/src/components/nla/NlaPanels.tsx b/src/components/nla/NlaPanels.tsx
+index 7c1cec5..6ac881e 100644
+--- a/src/components/nla/NlaPanels.tsx
++++ b/src/components/nla/NlaPanels.tsx
+@@ -3,7 +3,8 @@ import { useObjectsStore } from "../../store/object-store";
+ import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+ import { useNlaStore } from "../../store/nla-store";
+ import { Btn, Field, Num, inputCls } from "./nla-ui";
+-import type { Sequence } from "../../game/game-components/nla";
++import type { CastMember, Sequence } from "../../game/game-components/nla";
++import { packOf } from "../../game/game-components/cast";
+ import { prepareShot, sequenceGif } from "../../export/nla-render";
+ import { recordVideoLazy, videoFormats } from "../../export/video-export";
+ import { saveBlob } from "../../export/image-export";
+@@ -15,8 +16,11 @@ const st = () => useNlaStore.getState();
+ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+     const sel = useNlaStore((s) => s.selectedKey);
+     const actorId = useNlaStore((s) => s.selectedActor);
++    const boneName = useNlaStore((s) => s.selectedBone);
+     const key =
+-        sel?.lane === "actor"
++        sel?.lane === "bone"
++            ? (seq.cast ?? []).find((c) => c.id === actorId)?.bones?.[boneName ?? ""]?.find((k) => k.id === sel.id)
++            : sel?.lane === "actor"
+             ? (actorId ? (seq.cast ?? []).find((c) => c.id === actorId)?.move : seq.actor)?.find((k) => k.id === sel.id)
+             : sel?.lane === "camera"
+               ? seq.camera.find((k) => k.id === sel.id)
+@@ -25,6 +29,42 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+     const cam = sel.lane === "camera";
+     const set = (p: Record<string, unknown>) => st().updateKey(sel.lane, sel.id, p);
+     const deg = (r: number) => Math.round(((r * 180) / Math.PI) * 10) / 10;
++    if (sel.lane === "bone") {
++        const bk = key as unknown as { frame: number; x: number; y: number; rot: number; mix: number; interp: string };
++        return (
++            <>
++                <div className="text-xs font-semibold">Bone override: {boneName}</div>
++                <Field label="frame">
++                    <Num value={bk.frame} min={0} onChange={(v) => set({ frame: v })} />
++                </Field>
++                <Field label="turn (deg)">
++                    <Num value={deg(bk.rot)} onChange={(v) => set({ rot: (v * Math.PI) / 180 })} />
++                </Field>
++                <Field label="x">
++                    <Num value={bk.x} onChange={(v) => set({ x: v })} />
++                </Field>
++                <Field label="y">
++                    <Num value={bk.y} onChange={(v) => set({ y: v })} />
++                </Field>
++                <Field label="override">
++                    <Num value={bk.mix} min={0} max={1} step={0.1} onChange={(v) => set({ mix: v })} />
++                </Field>
++                <div className="text-[11px] text-[#878080] leading-relaxed">
++                    1 = this pose instead of the animation, 0 = the animation. Turn / x / y are added to the bone's setup
++                    pose, like the animation's own values. The override only acts between its first and last key: add a key
++                    with 0 to let go.
++                </div>
++                <Field label="to next">
++                    <select className={inputCls} value={bk.interp} onChange={(e) => set({ interp: e.target.value })}>
++                        <option value="linear">Linear</option>
++                        <option value="smooth">Smooth</option>
++                        <option value="step">Hold</option>
++                    </select>
++                </Field>
++                <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
++            </>
++        );
++    }
+     return (
+         <>
+             <div className="text-xs font-semibold">{cam ? "Camera key" : "Character key"}</div>
+@@ -386,6 +426,7 @@ export function NlaCast({ seq }: { seq: Sequence }) {
+                     </>,
+                 ),
+             )}
++            {selectedActor && cast.find((c) => c.id === selectedActor) && <NlaBones member={cast.find((c) => c.id === selectedActor)!} />}
+             {selectedActor && cast.find((c) => c.id === selectedActor) && (
+                 <Field label="name">
+                     <input
+@@ -415,3 +456,51 @@ export function NlaCast({ seq }: { seq: Sequence }) {
+         </>
+     );
+ }
++
++/** override a bone of an imported character and key it, on top of the animation */
++function NlaBones({ member }: { member: CastMember }) {
++    const bone = useNlaStore((s) => s.selectedBone);
++    const bones = packOf(member).bones ?? [];
++    const keyed = member.bones ?? {};
++    const frame = () => Math.round(st().frame);
++    return (
++        <>
++            <div className="text-xs font-semibold mt-1">Bone override</div>
++            <div className="text-[11px] text-[#878080] leading-relaxed">
++                Take a bone over from its animation and key it yourself. Use the camera view's <b>bone</b> tool: click a bone,
++                drag to turn it (Shift = move it). Every drag keys the playhead frame.
++            </div>
++            <Field label="bone">
++                <select
++                    className={inputCls}
++                    value={bone ?? ""}
++                    onChange={(e) => st().selectBone(e.target.value || null)}
++                >
++                    <option value="">(none)</option>
++                    {bones.map((b) => (
++                        <option key={b.name} value={b.name}>
++                            {keyed[b.name]?.length ? "● " : ""}
++                            {b.name}
++                        </option>
++                    ))}
++                </select>
++            </Field>
++            {bone && (
++                <div className="flex flex-wrap gap-1">
++                    <Btn title="Key the bone's pose on the playhead frame, as it is now" onClick={() => st().setBoneKey(frame(), bone, {})}>
++                        key here
++                    </Btn>
++                    <Btn
++                        title="Key 'let go' on the playhead frame: from here the animation takes the bone back"
++                        onClick={() => st().setBoneKey(frame(), bone, { mix: 0 })}
++                    >
++                        release here
++                    </Btn>
++                    <Btn title="Remove every override key of this bone" disabled={!keyed[bone]?.length} onClick={() => st().clearBone(bone)}>
++                        clear
++                    </Btn>
++                </div>
++            )}
++        </>
++    );
++}
+diff --git a/src/components/nla/NlaViewport.tsx b/src/components/nla/NlaViewport.tsx
+index 268843d..302aed8 100644
+--- a/src/components/nla/NlaViewport.tsx
++++ b/src/components/nla/NlaViewport.tsx
+@@ -2,11 +2,12 @@ import { useEffect, useRef } from "react";
+ import { useNlaStore, bakedOf } from "../../store/nla-store";
+ import { useLayoutStore, clamp } from "../../store/layout-store";
+ import { actorAt, type Sequence } from "../../game/game-components/nla";
+-import { cameraOf, drawShot } from "../../export/nla-render";
++import { cameraOf, drawShot, pickBone, pickCharacter, toCharacterSpace } from "../../export/nla-render";
++import { castFrame, castMoveAt, packOf } from "../../game/game-components/cast";
+ import { FxPlayer } from "../../effects/player";
+ import Resizer from "../Resizer";
+ 
+-type Tool = "character" | "camera";
++type Tool = "character" | "camera" | "bone";
+ /** the move keys of the selected character (null = this project's own) */
+ const moveKeys = (seq: Sequence, actor: string | null) =>
+     actor ? ((seq.cast ?? []).find((c) => c.id === actor)?.move ?? []) : seq.actor;
+@@ -22,6 +23,19 @@ type Drag = {
+     camStart: { x: number; y: number };
+     /** the follow offset when the drag began */
+     offStart: { x: number; y: number };
++    /** bone tool: the bone grabbed, and the pose it had when the drag began */
++    bone?: {
++        name: string;
++        cast: string;
++        cf: ReturnType<typeof castFrame>;
++        mv: ReturnType<typeof castMoveAt>;
++        head: { x: number; y: number };
++        p0: number;
++        rot: number;
++        x: number;
++        y: number;
++        parentRot: number;
++    };
+ };
+ 
+ /**
+@@ -112,8 +126,66 @@ export default function NlaViewport() {
+         e.currentTarget.setPointerCapture(e.pointerId);
+         s.stop();
+         const f = Math.round(s.frame);
+-        const a = actorAt(moveKeys(seq, s.selectedActor), f) ?? { x: 0, y: 0, rot: 0 };
+         const cam = cameraOf(seq, bakedOf(seq), f, seq.width, seq.height);
++        if (toolRef.current === "character") {
++            // click a character to pick it (and drag it right away): shot pixel -> world, undoing the camera
++            const r = e.currentTarget.getBoundingClientRect();
++            const { ox, oy, k } = box.current;
++            const sx = (e.clientX - r.left - ox) / k - seq.width / 2;
++            const sy = (e.clientY - r.top - oy) / k - seq.height / 2;
++            const c = Math.cos(cam.rot);
++            const si = Math.sin(cam.rot);
++            const hit = pickCharacter(
++                seq,
++                bakedOf(seq),
++                f,
++                cam.x + (sx * c - sy * si) / cam.zoom,
++                cam.y + (sx * si + sy * c) / cam.zoom,
++                8 / (k * cam.zoom),
++            );
++            if (hit !== undefined && (hit || null) !== st().selectedActor) {
++                s.selectActor(hit || null);
++                const own = seq.tracks.find((t) => (t.cast ?? "") === hit);
++                if (own) s.selectTrack(own.id);
++            }
++        }
++        let grabbed: Drag["bone"];
++        if (toolRef.current === "bone") {
++            const m = (seq.cast ?? []).find((c) => c.id === st().selectedActor);
++            if (!m) return;
++            const r = e.currentTarget.getBoundingClientRect();
++            const { ox, oy, k } = box.current;
++            const sx = (e.clientX - r.left - ox) / k - seq.width / 2;
++            const sy = (e.clientY - r.top - oy) / k - seq.height / 2;
++            const c = Math.cos(cam.rot);
++            const si = Math.sin(cam.rot);
++            const wx = cam.x + (sx * c - sy * si) / cam.zoom;
++            const wy = cam.y + (sx * si + sy * c) / cam.zoom;
++            // grab the bone under the pointer, else keep the one chosen in the panel
++            const name = pickBone(seq, m, f, wx, wy, 10 / (k * cam.zoom)) ?? st().selectedBone;
++            if (!name) return;
++            if (name !== st().selectedBone) s.selectBone(name);
++            const cf = castFrame(m, seq, f);
++            const b = cf.bones[name];
++            if (!b) return;
++            const mv = castMoveAt(m, f);
++            const p = toCharacterSpace(cf, mv, wx, wy, 0);
++            const parent = packOf(m).bones.find((q) => q.name === name)?.parent;
++            const now = cf.local[name] ?? { rotation: 0, x: 0, y: 0 };
++            grabbed = {
++                name,
++                cast: m.id,
++                cf,
++                mv,
++                head: { x: b.x, y: b.y },
++                p0: Math.atan2(p.y - b.y, p.x - b.x),
++                rot: now.rotation,
++                x: now.x,
++                y: now.y,
++                parentRot: (parent && cf.bones[parent]?.rotation) || 0,
++            };
++        }
++        const a = actorAt(moveKeys(seq, st().selectedActor), f) ?? { x: 0, y: 0, rot: 0 };
+         drag.current = {
+             tool: toolRef.current,
+             x0: e.clientX,
+@@ -123,6 +195,7 @@ export default function NlaViewport() {
+             rotating: e.shiftKey,
+             camStart: { x: cam.x, y: cam.y },
+             offStart: { x: seq.follow.offX, y: seq.follow.offY },
++            bone: grabbed,
+         };
+         (document.activeElement as HTMLElement | null)?.blur();
+     };
+@@ -144,6 +217,30 @@ export default function NlaViewport() {
+         const si = Math.sin(cam.rot);
+         const wx = (sx * c - sy * si) / cam.zoom;
+         const wy = (sx * si + sy * c) / cam.zoom;
++        if (d.tool === "bone" && d.bone) {
++            const bd = d.bone;
++            if (d.rotating) {
++                // shift: slide the bone (in its parent's frame)
++                const p0 = toCharacterSpace(bd.cf, bd.mv, 0, 0, 0);
++                const p1 = toCharacterSpace(bd.cf, bd.mv, wx, wy, 0);
++                const dx = p1.x - p0.x;
++                const dy = p1.y - p0.y;
++                const c2 = Math.cos(-bd.parentRot);
++                const s2 = Math.sin(-bd.parentRot);
++                s.setBoneKey(d.frame, bd.name, { x: bd.x + dx * c2 - dy * s2, y: bd.y + dx * s2 + dy * c2 });
++            } else {
++                // turn: the bone follows the pointer around its pivot
++                const r = e.currentTarget.getBoundingClientRect();
++                const sx2 = (e.clientX - r.left - box.current.ox) / k - seq.width / 2;
++                const sy2 = (e.clientY - r.top - box.current.oy) / k - seq.height / 2;
++                const wx2 = cam.x + (sx2 * c - sy2 * si) / cam.zoom;
++                const wy2 = cam.y + (sx2 * si + sy2 * c) / cam.zoom;
++                const p = toCharacterSpace(bd.cf, bd.mv, wx2, wy2, 0);
++                const turn = Math.atan2(p.y - bd.head.y, p.x - bd.head.x) - bd.p0;
++                s.setBoneKey(d.frame, bd.name, { rot: bd.rot + Math.atan2(Math.sin(turn), Math.cos(turn)) });
++            }
++            return;
++        }
+         if (d.tool === "character") {
+             if (d.rotating) s.setActor(d.frame, { rot: d.from.rot + sx * 0.01 });
+             else s.setActor(d.frame, { x: d.from.x + wx, y: d.from.y + wy });
+@@ -181,6 +278,9 @@ export default function NlaViewport() {
+                 <button className={btn(tool === "character")} title="Drag to move the character (Shift = turn it). Keys the playhead frame." onClick={() => setTool("character")}>
+                     character
+                 </button>
++                <button className={btn(tool === "bone")} title="Pick an imported character's bone and drag it to turn it (Shift = slide it). Keys an override on the playhead frame." onClick={() => setTool("bone")}>
++                    bone
++                </button>
+                 <button className={btn(tool === "camera")} title="Drag to move the camera (Shift = roll), wheel to zoom. Keys the playhead frame." onClick={() => setTool("camera")}>
+                     camera
+                 </button>
+@@ -228,7 +328,7 @@ export default function NlaViewport() {
+             </div>
+             <canvas
+                 ref={canvas}
+-                className={`flex-1 min-h-0 w-full touch-none ${tool === "camera" ? "cursor-grab" : "cursor-move"}`}
++                className={`flex-1 min-h-0 w-full touch-none ${tool === "camera" ? "cursor-grab" : tool === "bone" ? "cursor-crosshair" : "cursor-move"}`}
+                 onPointerDown={down}
+                 onPointerMove={move}
+                 onPointerUp={() => (drag.current = null)}
+@@ -236,6 +336,8 @@ export default function NlaViewport() {
+             <div className="px-2 py-1 border-t border-[#5a5555] text-[11px] text-[#878080]">
+                 {tool === "character"
+                     ? "Drag to move the character, Shift-drag to turn it, wheel to resize it. X / Y lock the direction. Each change keys the playhead frame; “+ key” keys it without moving."
++                    : tool === "bone"
++                    ? "Select an imported character, then drag one of its bones to turn it around its pivot (Shift-drag slides it). Each change keys an override on the playhead frame; set a key's override to 0 to hand the bone back to the animation."
+                     : "Drag to move the camera, wheel to zoom, Shift-drag to roll. X / Y lock the direction. While the camera looks at something, dragging changes how far from it."}
+             </div>
+         </div>
+diff --git a/src/effects/cast-fx.ts b/src/effects/cast-fx.ts
+new file mode 100644
+index 0000000..337881d
+--- /dev/null
++++ b/src/effects/cast-fx.ts
+@@ -0,0 +1,157 @@
++/**
++ * The effects of an imported character in a movie: the effect clips of the animations its strips play, laid on the
++ * sequence's timeline, with their emitters following the character's own skeleton.
++ */
++import type { ExportData, ExportFxClip } from "../export/format";
++import { castFrame, packOf } from "../game/game-components/cast";
++import type { FxClip } from "../game/game-components/animation";
++import { sequenceEnd, stripEnd, type CastMember, type Sequence } from "../game/game-components/nla";
++import type { EffectDef, Origin } from "./effect";
++import { transformAt } from "./clip";
++import type { ClipSource } from "./player";
++
++const DEG = Math.PI / 180;
++
++/** an exported clip as the editor's player wants it (rotation in degrees, key times in frames) */
++function toClip(c: ExportFxClip, id: string, frame: number, speed: number): FxClip {
++    const keys: NonNullable<FxClip["keys"]> = {};
++    for (const [k, list] of Object.entries(c.keys ?? {})) {
++        const name = k === "rotation" ? "rot" : k;
++        keys[name] = list.map((q) => ({
++            t: q.frame / speed,
++            v: k === "rotation" && typeof q.value === "number" ? q.value / DEG : q.value,
++        }));
++    }
++    return {
++        id,
++        frame,
++        effect: c.effect,
++        kind: c.kind,
++        target: c.target ?? "",
++        x: c.x,
++        y: c.y,
++        scale: c.scale,
++        rot: c.rotation / DEG,
++        tint: c.tint ?? "",
++        length: (c.length ?? 0) / speed,
++        ...(Object.keys(keys).length ? { keys } : {}),
++        ...(c.overrides ? { overrides: c.overrides } : {}),
++    };
++}
++
++const cache = new WeakMap<Sequence, Map<string, ClipSource>>();
++const uids = new WeakMap<Sequence, number>();
++let uidN = 0;
++/** a new number for every edited copy of the sequence, so running effects restart when the motion may have changed */
++const uidOf = (s: Sequence) => {
++    let n = uids.get(s);
++    if (!n) uids.set(s, (n = ++uidN));
++    return n;
++};
++
++/** the clips and emitter placement of one character, or null when it has no effects in the movie */
++export function castFxSource(m: CastMember, seq: Sequence): ClipSource | null {
++    let per = cache.get(seq);
++    if (!per) cache.set(seq, (per = new Map()));
++    if (per.has(m.id)) return per.get(m.id) ?? null;
++
++    const data: ExportData = packOf(m);
++    const clips: FxClip[] = [];
++    for (const t of seq.tracks) {
++        if (t.cast !== m.id || t.mute) continue;
++        for (const s of t.strips) {
++            if (s.mute || s.reverse) continue;
++            const anim = data.animations?.[s.anim];
++            if (!anim?.effects?.length) continue;
++            const cycle = (s.outF - s.inF) / s.speed;
++            if (cycle <= 0) continue;
++            const end = stripEnd(s);
++            for (let k = 0; k < Math.ceil(s.repeat - 1e-6); k++)
++                anim.effects.forEach((c, i) => {
++                    if (c.frame < s.inF || c.frame >= s.outF) return;
++                    const g0 = s.start + k * cycle + (c.frame - s.inF) / s.speed;
++                    if (g0 >= end - 1e-6) return;
++                    clips.push(toClip(c, `${s.id}:${k}:${i}`, g0, s.speed));
++                });
++        }
++    }
++    if (!clips.length) {
++        per.set(m.id, null as never);
++        return null;
++    }
++    clips.sort((a, b) => a.frame - b.frame);
++
++    const defs: EffectDef[] = (data.effects ?? []).map((e) => ({ ...e, id: e.name }) as EffectDef);
++    const sig = `${m.id}|${uidOf(seq)}`;
++    const posed = new Map<number, ReturnType<typeof castFrame>>();
++    const poseAt = (f: number) => {
++        let p = posed.get(f);
++        if (!p) {
++            p = castFrame(m, seq, f);
++            posed.set(f, p);
++        }
++        return p;
++    };
++    const boneAt = (name: string, f: number) => poseAt(f).bones[name];
++
++    const originAt = (clip: FxClip, frame: number): Origin | null => {
++        const tr = transformAt(clip, frame - clip.frame);
++        const rot0 = tr.rot * DEG;
++        if (clip.kind === "world") return { x: tr.x, y: tr.y, rot: rot0, scale: tr.scale };
++        const at = (f: number) => {
++            let bone = clip.target;
++            let px = 0;
++            let py = 0;
++            let prot = 0;
++            if (clip.kind === "point") {
++                const p = data.points?.find((q) => q.name === clip.target);
++                if (!p) return null;
++                bone = p.bone;
++                px = p.x;
++                py = p.y;
++                prot = p.rotation;
++            }
++            const tf = boneAt(bone, f);
++            if (!tf) return null;
++            if (clip.kind === "tip") return { x: tf.tipX, y: tf.tipY, rot: tf.rotation };
++            const c = Math.cos(tf.rotation);
++            const s = Math.sin(tf.rotation);
++            return { x: tf.x + px * c - py * s, y: tf.y + px * s + py * c, rot: tf.rotation + prot };
++        };
++        const f0 = Math.floor(frame);
++        const a = at(f0);
++        if (!a) return null;
++        let o = a;
++        if (Math.ceil(frame) !== f0) {
++            const b = at(Math.ceil(frame));
++            if (b) {
++                const t = frame - f0;
++                let d = (b.rot - a.rot) % (Math.PI * 2);
++                if (d > Math.PI) d -= Math.PI * 2;
++                else if (d < -Math.PI) d += Math.PI * 2;
++                o = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, rot: a.rot + d * t };
++            }
++        }
++        const c = Math.cos(o.rot);
++        const s = Math.sin(o.rot);
++        return {
++            x: o.x + (tr.x * c - tr.y * s) * tr.scale,
++            y: o.y + (tr.x * s + tr.y * c) * tr.scale,
++            rot: o.rot + rot0,
++            scale: tr.scale,
++        };
++    };
++
++    const src: ClipSource = {
++        name: `cast:${m.id}`,
++        fps: seq.fps,
++        end: Math.max(1, sequenceEnd(seq)),
++        tracks: {},
++        fx: clips,
++        defs,
++        origin: originAt,
++        sig,
++    };
++    per.set(m.id, src);
++    return src;
++}
+diff --git a/src/effects/player.ts b/src/effects/player.ts
+index 6000fc0..7128e7a 100644
+--- a/src/effects/player.ts
++++ b/src/effects/player.ts
+@@ -26,6 +26,14 @@ export type ClipSource = {
+     end: number;
+     tracks: Tracks;
+     fx: FxClip[];
++    /**
++     * Imported characters (movie): their effects and where an emitter is come from the character's own data instead
++     * of the editor's. `defs` replaces the effect list, `origin` places a clip's emitter at a frame, `sig` changes
++     * whenever the motion does (so cached runs restart).
++     */
++    defs?: EffectDef[];
++    origin?: (clip: FxClip, frame: number) => Origin | null;
++    sig?: string;
+ };
+ 
+ export type Playing = { sim: Sim; origin: Origin; tint?: string };
+@@ -171,9 +179,12 @@ export class FxPlayer {
+             this.runners.clear();
+             return [];
+         }
+-        const effects = useEffectsStore.getState().effects;
++        const effects = an.defs ?? useEffectsStore.getState().effects;
+         // anything that changes the skeleton's motion invalidates the cached runs
+-        const tracksSig = `${an.name}|${an.fps}|${idOf(an.tracks)}|${setupSig()}`;
++        const tracksSig = an.origin
++            ? `${an.name}|${an.fps}|${an.sig ?? ""}`
++            : `${an.name}|${an.fps}|${idOf(an.tracks)}|${setupSig()}`;
++        const originOf = (clip: FxClip, f: number) => (an.origin ? an.origin(clip, f) : this.originAt(clip, f, tracksSig));
+         const out: Playing[] = [];
+         const alive = new Set<string>();
+         for (const clip of an.fx) {
+@@ -197,14 +208,14 @@ export class FxPlayer {
+             // step up to the playhead, the emitter following its target through the animation
+             while (r.t + STEP / 2 < want) {
+                 const tf = (r.t + STEP) * an.fps;
+-                const o = this.originAt(clip, clip.frame + tf, tracksSig);
++                const o = originOf(clip, clip.frame + tf);
+                 if (!o) break;
+                 // keyed parameters: the effect as it is at this moment
+                 r.sim.def = defAt(d, clip, tf);
+                 r.sim.step(STEP, o);
+                 r.t += STEP;
+             }
+-            const origin = this.originAt(clip, frame, tracksSig);
++            const origin = originOf(clip, frame);
+             if (origin && r.sim.particles.length)
+                 out.push({
+                     sim: r.sim,
+diff --git a/src/export/nla-render.ts b/src/export/nla-render.ts
+index 5667a89..12be3b6 100644
+--- a/src/export/nla-render.ts
++++ b/src/export/nla-render.ts
+@@ -1,7 +1,8 @@
+ import { lookAt, sample, type AnimData } from "../game/game-components/animation";
+-import { actorAt, cameraAt, sequenceEnd, type Camera, type Sequence } from "../game/game-components/nla";
++import { actorAt, cameraAt, sequenceEnd, type Camera, type CastMember, type Sequence } from "../game/game-components/nla";
+ import { castFrame, castMoveAt, castPreviewParts, packOf } from "../game/game-components/cast";
+-import { drawPreview, previewScene, stretched } from "../game/game-components/preview";
++import { castFxSource } from "../effects/cast-fx";
++import { drawPreview, previewScene, stretched, type PreviewPart } from "../game/game-components/preview";
+ import { FxPlayer, type ClipSource } from "../effects/player";
+ import { drawEffect } from "../effects/effect";
+ import { Rect } from "../game/game-components/objects/objetcs/Rect";
+@@ -294,13 +295,14 @@ export function drawShot(
+         0.6 / (cam.zoom * (a?.scale ?? 1)),
+     );
+     if (player) for (const p of player.at(g, sourceOf(seq, baked))) drawEffect(ctx, p.sim, p.origin, p.tint);
+-    drawCast(ctx, seq, g, cam.zoom);
++    drawCast(ctx, seq, g, cam.zoom, !!player);
+     ctx.restore();
+     ctx.restore();
+ }
+ 
+ /** the imported characters, in cast order (later = in front), each with its own move, size and mirroring */
+-function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom: number) {
++const castPlayers = new Map<string, FxPlayer>();
++function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom: number, withFx: boolean) {
+     for (const m of seq.cast ?? []) {
+         if (m.hidden) continue;
+         const cf = castFrame(m, seq, g);
+@@ -313,10 +315,101 @@ function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom:
+             ctx.translate(-cf.root.x, -cf.root.y);
+         }
+         drawPreview(ctx, castPreviewParts(m, cf), (key) => castImage(seq, key), 0.6 / (zoom * (mv?.scale ?? 1)));
++        // its effects, inside the same move / size / mirroring (a flipped character flips its trail too)
++        const src = withFx ? castFxSource(m, seq) : null;
++        if (src) {
++            let pl = castPlayers.get(m.id);
++            if (!pl) castPlayers.set(m.id, (pl = new FxPlayer()));
++            for (const p of pl.at(g, src)) drawEffect(ctx, p.sim, p.origin, p.tint);
++        } else castPlayers.delete(m.id);
+         ctx.restore();
+     }
+ }
+ 
++const inTriangle = (px: number, py: number, a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) => {
++    const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
++    const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
++    const d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
++    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
++};
++
++const hitsPart = (p: PreviewPart, x: number, y: number) => {
++    const pts = stretched(p);
++    if (p.kind === "mesh") {
++        for (let i = 0; i + 2 < p.indices.length; i += 3)
++            if (inTriangle(x, y, pts[p.indices[i]], pts[p.indices[i + 1]], pts[p.indices[i + 2]])) return true;
++        return false;
++    }
++    return inTriangle(x, y, pts[0], pts[1], pts[2]) || inTriangle(x, y, pts[0], pts[2], pts[3]);
++};
++
++/** a world point in a character's own space: undo its move, turn, size and mirroring */
++export function toCharacterSpace(
++    cf: { root: { x: number; y: number } },
++    mv: { x: number; y: number; rot: number; scale: number; flip: boolean } | null,
++    wx: number,
++    wy: number,
++    slop: number,
++) {
++    if (!mv) return { x: wx, y: wy, tol: slop };
++    const dx = wx - (cf.root.x + mv.x);
++    const dy = wy - (cf.root.y + mv.y);
++    const c = Math.cos(-mv.rot);
++    const s = Math.sin(-mv.rot);
++    const sc = mv.scale * (mv.flip ? -1 : 1);
++    return {
++        x: cf.root.x + (dx * c - dy * s) / sc,
++        y: cf.root.y + (dx * s + dy * c) / mv.scale,
++        tol: slop / mv.scale,
++    };
++}
++
++/** the bone of an imported character nearest to a world point (within `slop`), or null */
++export function pickBone(seq: Sequence, m: CastMember, g: number, wx: number, wy: number, slop: number): string | null {
++    const cf = castFrame(m, seq, g);
++    const { x, y, tol } = toCharacterSpace(cf, castMoveAt(m, g), wx, wy, slop);
++    let best: string | null = null;
++    let bestD = tol;
++    for (const [name, b] of Object.entries(cf.bones)) {
++        const vx = b.tipX - b.x;
++        const vy = b.tipY - b.y;
++        const l2 = vx * vx + vy * vy || 1;
++        const t = Math.max(0, Math.min(1, ((x - b.x) * vx + (y - b.y) * vy) / l2));
++        const d = Math.hypot(x - (b.x + vx * t), y - (b.y + vy * t));
++        if (d <= bestD) {
++            best = name;
++            bestD = d;
++        }
++    }
++    return best;
++}
++
++/**
++ * What is under a world point at sequence frame g: the id of the front-most imported character, "" for the
++ * project's own character, undefined for nothing. `slop` (world pixels) also catches a character by its bones.
++ */
++export function pickCharacter(seq: Sequence, baked: AnimData, g: number, wx: number, wy: number, slop: number): string | undefined {
++    const list = seq.cast ?? [];
++    for (let i = list.length - 1; i >= 0; i--) {
++        const m = list[i];
++        if (m.hidden) continue;
++        const cf = castFrame(m, seq, g);
++        const mv = castMoveAt(m, g);
++        // the point in the character's own space: undo its move, turn, size and mirroring
++        const { x, y, tol } = toCharacterSpace(cf, mv, wx, wy, slop);
++        if (castPreviewParts(m, cf).some((p) => hitsPart(p, x, y))) return m.id;
++        for (const b of Object.values(cf.bones)) {
++            const vx = b.tipX - b.x;
++            const vy = b.tipY - b.y;
++            const l2 = vx * vx + vy * vy || 1;
++            const t = Math.max(0, Math.min(1, ((x - b.x) * vx + (y - b.y) * vy) / l2));
++            if (Math.hypot(x - (b.x + vx * t), y - (b.y + vy * t)) <= tol) return m.id;
++        }
++    }
++    const own = sceneAtFrame(baked, g).parts.some((p) => hitsPart(p, wx, wy));
++    return own ? "" : undefined;
++}
++
+ export type ShotOptions = { scale: number; effects: boolean; dropLoopFrame: boolean };
+ 
+ const frameCount = (seq: Sequence, o: ShotOptions) => {
+diff --git a/src/game/game-components/cast.ts b/src/game/game-components/cast.ts
+index 53d6896..1dd8fb7 100644
+--- a/src/game/game-components/cast.ts
++++ b/src/game/game-components/cast.ts
+@@ -9,6 +9,7 @@ import {
+     actorAt,
+     localFrame,
+     stripWeight,
++    type BoneKey,
+     type CastMember,
+     type Sequence,
+ } from "./nla";
+@@ -32,7 +33,27 @@ function lerpAngle(a: number, b: number, t: number): number {
+ }
+ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+ 
++/** a bone's override at sequence frame g (null = none acts there) */
++export function boneKeyAt(keys: BoneKey[] | undefined, g: number): { rot: number; x: number; y: number; mix: number } | null {
++    if (!keys?.length || g < keys[0].frame || g > keys[keys.length - 1].frame) return null;
++    let i = 0;
++    while (i + 1 < keys.length && keys[i + 1].frame <= g) i++;
++    const a = keys[i];
++    const b = keys[i + 1];
++    if (!b || a.interp === "step") return { rot: a.rot, x: a.x, y: a.y, mix: a.mix };
++    let t = (g - a.frame) / Math.max(1e-6, b.frame - a.frame);
++    if (a.interp === "smooth") t = t * t * (3 - 2 * t);
++    return {
++        rot: lerpAngle(a.rot, b.rot, t),
++        x: lerp(a.x, b.x, t),
++        y: lerp(a.y, b.y, t),
++        mix: lerp(a.mix, b.mix, t),
++    };
++}
++
+ export type CastFrame = {
++    /** every bone's offset from its setup pose at this frame (animation + overrides), what the keys of a bone start from */
++    local: Record<string, { rotation: number; x: number; y: number }>;
+     bones: Record<string, SolvedBone>;
+     parts: SolvedPart[];
+     /** the root bone's pivot (what the character's own move, size and mirroring turn around) */
+@@ -82,6 +103,18 @@ export function castFrame(m: CastMember, seq: Sequence, g: number): CastFrame {
+         }
+     }
+ 
++    // bone overrides (keyed by hand on top of the animation)
++    for (const [name, keys] of Object.entries(m.bones ?? {})) {
++        const o = boneKeyAt(keys, g);
++        if (!o || o.mix <= 0) continue;
++        const c = cur[name] ?? { rotation: 0, x: 0, y: 0 };
++        cur[name] = {
++            rotation: lerpAngle(c.rotation, o.rot, Math.min(1, o.mix)),
++            x: lerp(c.x, o.x, Math.min(1, o.mix)),
++            y: lerp(c.y, o.y, Math.min(1, o.mix)),
++        };
++    }
++
+     // the blended offsets drive the skeleton; the top strip's animation only supplies the look keys (smears, flashes)
+     const control: PoseControl = {
+         delta: (_i, bone, out) => {
+@@ -111,7 +144,7 @@ export function castFrame(m: CastMember, seq: Sequence, g: number): CastFrame {
+             if (sb) root = { x: sb.x, y: sb.y };
+             break;
+         }
+-    return { bones: posed.bones, parts, root };
++    return { local: cur, bones: posed.bones, parts, root };
+ }
+ 
+ /** where the character's own move puts it (null = no keys: it stays where it was made) */
+diff --git a/src/game/game-components/nla.ts b/src/game/game-components/nla.ts
+index 72ce843..ec6fc12 100644
+--- a/src/game/game-components/nla.ts
++++ b/src/game/game-components/nla.ts
+@@ -49,6 +49,20 @@ export type ActorKey = {
+     flip: boolean;
+     interp: Interp;
+ };
++/**
++ * A key of a bone override on an imported character: what the bone does at `frame` INSTEAD of its animation
++ * (rotation / x / y added to the setup pose, like an animation's own offsets), blended in by `mix` (0 = the
++ * animation, 1 = this). The override only acts between its first and last key, so key a "release" (mix 0) to fade out.
++ */
++export type BoneKey = {
++    id: string;
++    frame: number;
++    rot: number;
++    x: number;
++    y: number;
++    mix: number;
++    interp: Interp;
++};
+ /** a keyed camera: the world point in the middle of the shot, zoom, roll (radians) */
+ export type CamKey = { id: string; frame: number; x: number; y: number; zoom: number; rot: number; interp: Interp };
+ 
+@@ -80,6 +94,8 @@ export type CastMember = {
+     pack: unknown;
+     /** keyed moves of the whole character in the shot */
+     move: ActorKey[];
++    /** bone overrides keyed over the animation (bone name -> keys sorted by frame; missing = none) */
++    bones?: Record<string, BoneKey[]>;
+     hidden: boolean;
+     /** the project file it came from (for the list only) */
+     source: string;
+diff --git a/src/store/nla-store.ts b/src/store/nla-store.ts
+index 6b7a3b3..8499abb 100644
+--- a/src/store/nla-store.ts
++++ b/src/store/nla-store.ts
+@@ -26,9 +26,10 @@ import {
+     type CamKey,
+     DEFAULT_FOLLOW,
+     type CamFollow,
++    type BoneKey,
+     type CastMember,
+ } from "../game/game-components/nla";
+-import { packOf } from "../game/game-components/cast";
++import { castFrame, packOf } from "../game/game-components/cast";
+ import type { ExportData } from "../export/format";
+ 
+ /** ids of the root bones (the character's own move is added to them). The IK target / pole markers are root bones too: they are world points and travel with the character. */
+@@ -74,7 +75,14 @@ type NlaStore = {
+     selectedStrip: string | null;
+     selectedTrack: string | null;
+     /** the selected key of the character / camera rows */
+-    selectedKey: { lane: "actor" | "camera"; id: string } | null;
++    selectedKey: { lane: "actor" | "camera" | "bone"; id: string } | null;
++    /** the bone (of the selected imported character) whose override the bone row and the bone tool work on */
++    selectedBone: string | null;
++    selectBone: (name: string | null) => void;
++    /** key a bone override at a frame; fields not given start from the bone's pose at that frame (animation included) */
++    setBoneKey: (frame: number, bone: string, patch: Partial<Pick<BoneKey, "rot" | "x" | "y" | "mix" | "interp">>) => void;
++    /** remove every override key of a bone */
++    clearBone: (bone: string) => void;
+     /** which character the "Character" row, the camera view's character tool and + track act on: a cast id, null = this project's own */
+     selectedActor: string | null;
+     selectActor: (id: string | null) => void;
+@@ -84,9 +92,9 @@ type NlaStore = {
+     updateCast: (id: string, patch: Partial<Pick<CastMember, "name" | "hidden">>) => void;
+     moveCast: (id: string, dir: -1 | 1) => void;
+     /** the camera view's tool and axis lock */
+-    tool: "character" | "camera";
++    tool: "character" | "camera" | "bone";
+     axis: "free" | "x" | "y";
+-    setTool: (t: "character" | "camera") => void;
++    setTool: (t: "character" | "camera" | "bone") => void;
+     setAxis: (a: "free" | "x" | "y") => void;
+     setFollow: (patch: Partial<CamFollow>) => void;
+     open: boolean;
+@@ -114,8 +122,8 @@ type NlaStore = {
+     /** set values of the character's key on `frame` (made from the current motion when there is none) */
+     setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
+     setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
+-    updateKey: (lane: "actor" | "camera", id: string, patch: Partial<Omit<ActorKey & CamKey, "id">>) => void;
+-    removeKey: (lane: "actor" | "camera", id: string) => void;
++    updateKey: (lane: "actor" | "camera" | "bone", id: string, patch: Partial<Omit<ActorKey & CamKey & BoneKey, "id">>) => void;
++    removeKey: (lane: "actor" | "camera" | "bone", id: string) => void;
+     addLayer: (name: string, src: string) => void;
+     updateLayer: (id: string, patch: Partial<Omit<BgLayer, "id">>) => void;
+     removeLayer: (id: string) => void;
+@@ -204,6 +212,28 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
+                           name: c.name || `character ${ci + 1}`,
+                           pack: c.pack,
+                           move: normalizeMoves(c.move),
++                          ...(c.bones && Object.keys(c.bones).length
++                              ? {
++                                    bones: Object.fromEntries(
++                                        Object.entries(c.bones)
++                                            .filter(([, l]) => Array.isArray(l) && l.length)
++                                            .map(([n, l]) => [
++                                                n,
++                                                l
++                                                    .map((k) => ({
++                                                        id: k.id ?? newId("bk"),
++                                                        frame: num(k.frame, 0),
++                                                        rot: num(k.rot, 0),
++                                                        x: num(k.x, 0),
++                                                        y: num(k.y, 0),
++                                                        mix: Math.min(1, Math.max(0, num(k.mix, 1))),
++                                                        interp: k.interp ?? "linear",
++                                                    }))
++                                                    .sort((a, b) => a.frame - b.frame),
++                                            ]),
++                                    ),
++                                }
++                              : {}),
+                           hidden: !!c.hidden,
+                           source: c.source ?? "",
+                       })),
+@@ -325,7 +355,59 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         selectedTrack: null,
+         selectedKey: null,
+         selectedActor: null,
+-        selectActor: (selectedActor) => set({ selectedActor, selectedKey: null }),
++        selectActor: (selectedActor) => set({ selectedActor, selectedKey: null, selectedBone: null }),
++        selectedBone: null,
++        selectBone: (selectedBone) => set({ selectedBone, selectedKey: null }),
++        setBoneKey: (frame, bone, patch) => {
++            const q = current(get());
++            const id = get().selectedActor;
++            const m = id ? q?.cast?.find((c) => c.id === id) : undefined;
++            if (!q || !m) return;
++            const f = Math.round(frame);
++            const list = m.bones?.[bone] ?? [];
++            const at = list.find((k) => k.frame === f);
++            // start from what the bone does right now (the animation, or an override already acting)
++            const now = castFrame(m, q, f).local[bone] ?? { rotation: 0, x: 0, y: 0 };
++            const next: BoneKey = {
++                id: at?.id ?? newId("bk"),
++                frame: f,
++                rot: at?.rot ?? now.rotation,
++                x: at?.x ?? now.x,
++                y: at?.y ?? now.y,
++                mix: at?.mix ?? 1,
++                interp: at?.interp ?? "linear",
++                ...patch,
++            };
++            edit((s) => ({
++                ...s,
++                cast: (s.cast ?? []).map((c) =>
++                    c.id === id
++                        ? {
++                              ...c,
++                              bones: {
++                                  ...c.bones,
++                                  [bone]: [...list.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
++                              },
++                          }
++                        : c,
++                ),
++            }));
++            set({ selectedKey: { lane: "bone", id: next.id } });
++            show();
++        },
++        clearBone: (bone) => {
++            const id = get().selectedActor;
++            edit((s) => ({
++                ...s,
++                cast: (s.cast ?? []).map((c) => {
++                    if (c.id !== id || !c.bones) return c;
++                    const { [bone]: _drop, ...rest } = c.bones;
++                    return { ...c, bones: rest };
++                }),
++            }));
++            set({ selectedKey: null });
++            show();
++        },
+         addCast: (name, pack, source) => {
+             const q = current(get());
+             if (!q) return null;
+@@ -392,7 +474,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         },
+         select: (selectedId) => {
+             get().stop();
+-            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, selectedActor: null, frame: 0 });
++            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, selectedActor: null, selectedBone: null, frame: 0 });
+             show();
+         },
+         selectStrip: (selectedStrip) => set({ selectedStrip }),
+@@ -400,7 +482,16 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             const q = current(get());
+             const t = q?.tracks.find((x) => x.id === selectedTrack);
+             // picking a track picks the character it belongs to
+-            set(t ? { selectedTrack, selectedActor: t.cast ?? null, selectedKey: null } : { selectedTrack });
++            set(
++                t
++                    ? {
++                          selectedTrack,
++                          selectedActor: t.cast ?? null,
++                          selectedKey: null,
++                          selectedBone: (t.cast ?? null) === get().selectedActor ? get().selectedBone : null,
++                      }
++                    : { selectedTrack },
++            );
+         },
+         add: () => {
+             const q = newSequence(freeName(get().sequences, "sequence"));
+@@ -604,6 +695,26 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         },
+         updateKey: (lane, id, patch) => {
+             const sel = get().selectedActor;
++            if (lane === "bone") {
++                const bone = get().selectedBone;
++                edit((q) => ({
++                    ...q,
++                    cast: (q.cast ?? []).map((c) => {
++                        const list = bone ? c.bones?.[bone] : undefined;
++                        const old = list?.find((k) => k.id === id);
++                        if (c.id !== sel || !bone || !list || !old) return c;
++                        const next = { ...old, ...(patch as Partial<BoneKey>) };
++                        if (patch.frame !== undefined) next.frame = Math.max(0, Math.round(patch.frame));
++                        next.mix = Math.min(1, Math.max(0, next.mix));
++                        const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
++                            (a, b) => a.frame - b.frame,
++                        );
++                        return { ...c, bones: { ...c.bones, [bone]: merged } };
++                    }),
++                }));
++                show();
++                return;
++            }
+             edit((q) => {
+                 const key = lane === "actor" ? "actor" : "camera";
+                 const list = (lane === "actor" ? moveList(q, sel) : q.camera) as (ActorKey & CamKey)[];
+@@ -622,6 +733,20 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+         },
+         removeKey: (lane, id) => {
+             const sel = get().selectedActor;
++            if (lane === "bone") {
++                const bone = get().selectedBone;
++                edit((q) => ({
++                    ...q,
++                    cast: (q.cast ?? []).map((c) =>
++                        c.id === sel && bone && c.bones?.[bone]
++                            ? { ...c, bones: { ...c.bones, [bone]: c.bones[bone].filter((k) => k.id !== id) } }
++                            : c,
++                    ),
++                }));
++                set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
++                show();
++                return;
++            }
+             edit((q) =>
+                 lane === "actor"
+                     ? withMove(q, sel, (l) => l.filter((k) => k.id !== id))
+@@ -757,7 +882,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             undoStack.length = 0;
+             redoStack.length = 0;
+             restoring = true;
+-            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, selectedActor: null, frame: 0, undoN: 0, redoN: 0 });
++            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, selectedActor: null, selectedBone: null, frame: 0, undoN: 0, redoN: 0 });
+             restoring = false;
+         },
+     };
+-- 
+2.43.0
+

@@ -26,7 +26,11 @@ import {
     type CamKey,
     DEFAULT_FOLLOW,
     type CamFollow,
+    type BoneKey,
+    type CastMember,
 } from "../game/game-components/nla";
+import { castFrame, packOf } from "../game/game-components/cast";
+import type { ExportData } from "../export/format";
 
 /** ids of the root bones (the character's own move is added to them). The IK target / pole markers are root bones too: they are world points and travel with the character. */
 export function rootIds(): string[] {
@@ -71,11 +75,26 @@ type NlaStore = {
     selectedStrip: string | null;
     selectedTrack: string | null;
     /** the selected key of the character / camera rows */
-    selectedKey: { lane: "actor" | "camera"; id: string } | null;
+    selectedKey: { lane: "actor" | "camera" | "bone"; id: string } | null;
+    /** the bone (of the selected imported character) whose override the bone row and the bone tool work on */
+    selectedBone: string | null;
+    selectBone: (name: string | null) => void;
+    /** key a bone override at a frame; fields not given start from the bone's pose at that frame (animation included) */
+    setBoneKey: (frame: number, bone: string, patch: Partial<Pick<BoneKey, "rot" | "x" | "y" | "mix" | "interp">>) => void;
+    /** remove every override key of a bone */
+    clearBone: (bone: string) => void;
+    /** which character the "Character" row, the camera view's character tool and + track act on: a cast id, null = this project's own */
+    selectedActor: string | null;
+    selectActor: (id: string | null) => void;
+    /** put an imported character (its pack) into the selected sequence */
+    addCast: (name: string, pack: ExportData, source: string) => string | null;
+    removeCast: (id: string) => void;
+    updateCast: (id: string, patch: Partial<Pick<CastMember, "name" | "hidden">>) => void;
+    moveCast: (id: string, dir: -1 | 1) => void;
     /** the camera view's tool and axis lock */
-    tool: "character" | "camera";
+    tool: "character" | "camera" | "bone";
     axis: "free" | "x" | "y";
-    setTool: (t: "character" | "camera") => void;
+    setTool: (t: "character" | "camera" | "bone") => void;
     setAxis: (a: "free" | "x" | "y") => void;
     setFollow: (patch: Partial<CamFollow>) => void;
     open: boolean;
@@ -89,7 +108,7 @@ type NlaStore = {
     remove: (id: string) => void;
     duplicate: (id: string) => void;
     update: (id: string, patch: Partial<Omit<Sequence, "id" | "tracks">>) => void;
-    addTrack: () => void;
+    addTrack: (cast?: string | null) => void;
     removeTrack: (trackId: string) => void;
     updateTrack: (trackId: string, patch: Partial<Omit<NlaTrack, "id" | "strips">>) => void;
     moveTrack: (trackId: string, dir: -1 | 1) => void;
@@ -103,8 +122,8 @@ type NlaStore = {
     /** set values of the character's key on `frame` (made from the current motion when there is none) */
     setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
     setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
-    updateKey: (lane: "actor" | "camera", id: string, patch: Partial<Omit<ActorKey & CamKey, "id">>) => void;
-    removeKey: (lane: "actor" | "camera", id: string) => void;
+    updateKey: (lane: "actor" | "camera" | "bone", id: string, patch: Partial<Omit<ActorKey & CamKey & BoneKey, "id">>) => void;
+    removeKey: (lane: "actor" | "camera" | "bone", id: string) => void;
     addLayer: (name: string, src: string) => void;
     updateLayer: (id: string, patch: Partial<Omit<BgLayer, "id">>) => void;
     removeLayer: (id: string) => void;
@@ -142,12 +161,25 @@ export const newSequence = (name: string): Sequence => ({
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 
+const normalizeMoves = (list: ActorKey[] | undefined): ActorKey[] =>
+    (list ?? []).map((k) => ({
+        id: k.id ?? newId("ak"),
+        frame: num(k.frame, 0),
+        x: num(k.x, 0),
+        y: num(k.y, 0),
+        rot: num(k.rot, 0),
+        scale: Math.max(0.05, num(k.scale, 1)),
+        flip: !!k.flip,
+        interp: k.interp ?? "linear",
+    }));
+
 /** make strips of loaded / older data complete and sane */
 export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
     const tracks = (raw.tracks ?? []).map((t, ti) => ({
         id: t.id ?? newId("nt"),
         name: t.name ?? `Track ${ti + 1}`,
         mute: !!t.mute,
+        ...(typeof t.cast === "string" ? { cast: t.cast } : {}),
         strips: (t.strips ?? []).map((s) => ({
             id: s.id ?? newId("st"),
             anim: String(s.anim ?? ""),
@@ -170,16 +202,43 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
         fps: Math.min(240, Math.max(1, Math.round(num(raw.fps, 24)))),
         loop: raw.loop !== false,
         tracks: tracks.length ? tracks : [newTrack("Track 1")],
-        actor: (raw.actor ?? []).map((k) => ({
-            id: k.id ?? newId("ak"),
-            frame: num(k.frame, 0),
-            x: num(k.x, 0),
-            y: num(k.y, 0),
-            rot: num(k.rot, 0),
-            scale: Math.max(0.05, num(k.scale, 1)),
-            flip: !!k.flip,
-            interp: k.interp ?? "linear",
-        })),
+        actor: normalizeMoves(raw.actor),
+        ...(raw.cast?.length
+            ? {
+                  cast: raw.cast
+                      .filter((c) => c && c.pack)
+                      .map((c, ci) => ({
+                          id: c.id ?? newId("cast"),
+                          name: c.name || `character ${ci + 1}`,
+                          pack: c.pack,
+                          move: normalizeMoves(c.move),
+                          ...(c.bones && Object.keys(c.bones).length
+                              ? {
+                                    bones: Object.fromEntries(
+                                        Object.entries(c.bones)
+                                            .filter(([, l]) => Array.isArray(l) && l.length)
+                                            .map(([n, l]) => [
+                                                n,
+                                                l
+                                                    .map((k) => ({
+                                                        id: k.id ?? newId("bk"),
+                                                        frame: num(k.frame, 0),
+                                                        rot: num(k.rot, 0),
+                                                        x: num(k.x, 0),
+                                                        y: num(k.y, 0),
+                                                        mix: Math.min(1, Math.max(0, num(k.mix, 1))),
+                                                        interp: k.interp ?? "linear",
+                                                    }))
+                                                    .sort((a, b) => a.frame - b.frame),
+                                            ]),
+                                    ),
+                                }
+                              : {}),
+                          hidden: !!c.hidden,
+                          source: c.source ?? "",
+                      })),
+              }
+            : {}),
         camera: (raw.camera ?? []).map((k) => ({
             id: k.id ?? newId("ck"),
             frame: num(k.frame, 0),
@@ -216,6 +275,14 @@ export function normalizeSequence(raw: Partial<Sequence>, i: number): Sequence {
         height: Math.min(4096, Math.max(16, Math.round(num(raw.height, 720)))),
     };
 }
+
+/** the move keys of a character (null = this project's own) */
+const moveList = (q: Sequence, actor: string | null): ActorKey[] =>
+    actor ? ((q.cast ?? []).find((c) => c.id === actor)?.move ?? []) : q.actor;
+const withMove = (q: Sequence, actor: string | null, fn: (l: ActorKey[]) => ActorKey[]): Sequence =>
+    actor
+        ? { ...q, cast: (q.cast ?? []).map((c) => (c.id === actor ? { ...c, move: fn(c.move) } : c)) }
+        : { ...q, actor: fn(q.actor) };
 
 const freeName = (list: Sequence[], base: string, skip?: string) => {
     const used = new Set(list.filter((s) => s.id !== skip).map((s) => s.name));
@@ -287,6 +354,101 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
         selectedStrip: null,
         selectedTrack: null,
         selectedKey: null,
+        selectedActor: null,
+        selectActor: (selectedActor) => set({ selectedActor, selectedKey: null, selectedBone: null }),
+        selectedBone: null,
+        selectBone: (selectedBone) => set({ selectedBone, selectedKey: null }),
+        setBoneKey: (frame, bone, patch) => {
+            const q = current(get());
+            const id = get().selectedActor;
+            const m = id ? q?.cast?.find((c) => c.id === id) : undefined;
+            if (!q || !m) return;
+            const f = Math.round(frame);
+            const list = m.bones?.[bone] ?? [];
+            const at = list.find((k) => k.frame === f);
+            // start from what the bone does right now (the animation, or an override already acting)
+            const now = castFrame(m, q, f).local[bone] ?? { rotation: 0, x: 0, y: 0 };
+            const next: BoneKey = {
+                id: at?.id ?? newId("bk"),
+                frame: f,
+                rot: at?.rot ?? now.rotation,
+                x: at?.x ?? now.x,
+                y: at?.y ?? now.y,
+                mix: at?.mix ?? 1,
+                interp: at?.interp ?? "linear",
+                ...patch,
+            };
+            edit((s) => ({
+                ...s,
+                cast: (s.cast ?? []).map((c) =>
+                    c.id === id
+                        ? {
+                              ...c,
+                              bones: {
+                                  ...c.bones,
+                                  [bone]: [...list.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
+                              },
+                          }
+                        : c,
+                ),
+            }));
+            set({ selectedKey: { lane: "bone", id: next.id } });
+            show();
+        },
+        clearBone: (bone) => {
+            const id = get().selectedActor;
+            edit((s) => ({
+                ...s,
+                cast: (s.cast ?? []).map((c) => {
+                    if (c.id !== id || !c.bones) return c;
+                    const { [bone]: _drop, ...rest } = c.bones;
+                    return { ...c, bones: rest };
+                }),
+            }));
+            set({ selectedKey: null });
+            show();
+        },
+        addCast: (name, pack, source) => {
+            const q = current(get());
+            if (!q) return null;
+            const names = new Set((q.cast ?? []).map((c) => c.name));
+            let nm = name || "character";
+            for (let i = 2; names.has(nm); i++) nm = `${name || "character"} ${i}`;
+            const member: CastMember = { id: newId("cast"), name: nm, pack, move: [], hidden: false, source };
+            const track = newTrack(`${nm} 1`);
+            track.cast = member.id;
+            edit((s) => ({ ...s, cast: [...(s.cast ?? []), member], tracks: [track, ...s.tracks] }));
+            set({ selectedActor: member.id, selectedTrack: track.id });
+            return member.id;
+        },
+        removeCast: (id) => {
+            edit((q) => {
+                const tracks = q.tracks.filter((t) => t.cast !== id);
+                return {
+                    ...q,
+                    cast: (q.cast ?? []).filter((c) => c.id !== id),
+                    tracks: tracks.length ? tracks : [newTrack("Track 1")],
+                    follow: q.follow.target === `cast:${id}` ? { ...q.follow, on: false, target: "" } : q.follow,
+                };
+            });
+            set((s) => ({
+                selectedActor: s.selectedActor === id ? null : s.selectedActor,
+                selectedStrip: null,
+                selectedTrack: null,
+                selectedKey: null,
+            }));
+        },
+        updateCast: (id, patch) =>
+            edit((q) => ({ ...q, cast: (q.cast ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
+        moveCast: (id, dir) =>
+            edit((q) => {
+                const list = [...(q.cast ?? [])];
+                const i = list.findIndex((c) => c.id === id);
+                const j = i + dir;
+                if (i < 0 || j < 0 || j >= list.length) return q;
+                [list[i], list[j]] = [list[j], list[i]];
+                return { ...q, cast: list };
+            }),
         tool: "character",
         axis: "free",
         setTool: (tool) => set({ tool }),
@@ -312,11 +474,25 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
         },
         select: (selectedId) => {
             get().stop();
-            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, frame: 0 });
+            set({ selectedId, selectedStrip: null, selectedTrack: null, selectedKey: null, selectedActor: null, selectedBone: null, frame: 0 });
             show();
         },
         selectStrip: (selectedStrip) => set({ selectedStrip }),
-        selectTrack: (selectedTrack) => set({ selectedTrack }),
+        selectTrack: (selectedTrack) => {
+            const q = current(get());
+            const t = q?.tracks.find((x) => x.id === selectedTrack);
+            // picking a track picks the character it belongs to
+            set(
+                t
+                    ? {
+                          selectedTrack,
+                          selectedActor: t.cast ?? null,
+                          selectedKey: null,
+                          selectedBone: (t.cast ?? null) === get().selectedActor ? get().selectedBone : null,
+                      }
+                    : { selectedTrack },
+            );
+        },
         add: () => {
             const q = newSequence(freeName(get().sequences, "sequence"));
             set((s) => ({ sequences: [...s.sequences, q] }));
@@ -354,8 +530,12 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
                     return next;
                 }),
             })),
-        addTrack: () =>
-            edit((q) => ({ ...q, tracks: [newTrack(`Track ${q.tracks.length + 1}`), ...q.tracks] })),
+        addTrack: (cast) =>
+            edit((q) => {
+                const t = newTrack(`Track ${q.tracks.length + 1}`);
+                if (cast) t.cast = cast;
+                return { ...q, tracks: [t, ...q.tracks] };
+            }),
         removeTrack: (trackId) => {
             edit((q) => (q.tracks.length <= 1 ? q : { ...q, tracks: q.tracks.filter((t) => t.id !== trackId) }));
             show();
@@ -378,9 +558,14 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
         addStrip: (anim) => {
             const st = get();
             const q = current(st);
-            const data = liveAnimations()[anim];
-            if (!q || !data) return;
-            const track = q.tracks.find((t) => t.id === st.selectedTrack) ?? q.tracks[q.tracks.length - 1];
+            if (!q) return;
+            const track =
+                q.tracks.find((t) => t.id === st.selectedTrack) ??
+                q.tracks.find((t) => (t.cast ?? null) === st.selectedActor) ??
+                q.tracks[q.tracks.length - 1];
+            const member = track.cast ? q.cast?.find((c) => c.id === track.cast) : undefined;
+            const data = member ? packOf(member).animations?.[anim] : liveAnimations()[anim];
+            if (!data) return;
             const strip: Strip = {
                 id: newId("st"),
                 anim,
@@ -418,6 +603,8 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
             const to = q.tracks.find((t) => t.id === trackId);
             const old = from?.strips.find((s) => s.id === id);
             if (!from || !to || !old) return false;
+            // a strip plays its own character's animations: it stays on that character's tracks
+            if (from.cast !== to.cast) return false;
             const next: Strip = { ...old, ...patch };
             next.start = Math.max(0, next.start);
             next.outF = Math.max(next.inF + 1, next.outF);
@@ -464,8 +651,10 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
             const q = current(get());
             if (!q) return;
             const f = Math.round(frame);
-            const at = q.actor.find((k) => k.frame === f);
-            const base = actorAt(q.actor, f) ?? { x: 0, y: 0, rot: 0, scale: 1, flip: false, interp: "linear" as const };
+            const sel = get().selectedActor;
+            const list = moveList(q, sel);
+            const at = list.find((k) => k.frame === f);
+            const base = actorAt(list, f) ?? { x: 0, y: 0, rot: 0, scale: 1, flip: false, interp: "linear" as const };
             const next: ActorKey = {
                 id: at?.id ?? newId("ak"),
                 frame: f,
@@ -477,10 +666,9 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
                 interp: at?.interp ?? "linear",
                 ...patch,
             };
-            edit((s) => ({
-                ...s,
-                actor: [...s.actor.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
-            }));
+            edit((s) =>
+                withMove(s, sel, (l) => [...l.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame)),
+            );
             set({ selectedKey: { lane: "actor", id: next.id } });
             show();
         },
@@ -506,9 +694,30 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
             set({ selectedKey: { lane: "camera", id: next.id } });
         },
         updateKey: (lane, id, patch) => {
+            const sel = get().selectedActor;
+            if (lane === "bone") {
+                const bone = get().selectedBone;
+                edit((q) => ({
+                    ...q,
+                    cast: (q.cast ?? []).map((c) => {
+                        const list = bone ? c.bones?.[bone] : undefined;
+                        const old = list?.find((k) => k.id === id);
+                        if (c.id !== sel || !bone || !list || !old) return c;
+                        const next = { ...old, ...(patch as Partial<BoneKey>) };
+                        if (patch.frame !== undefined) next.frame = Math.max(0, Math.round(patch.frame));
+                        next.mix = Math.min(1, Math.max(0, next.mix));
+                        const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
+                            (a, b) => a.frame - b.frame,
+                        );
+                        return { ...c, bones: { ...c.bones, [bone]: merged } };
+                    }),
+                }));
+                show();
+                return;
+            }
             edit((q) => {
                 const key = lane === "actor" ? "actor" : "camera";
-                const list = q[key] as (ActorKey & CamKey)[];
+                const list = (lane === "actor" ? moveList(q, sel) : q.camera) as (ActorKey & CamKey)[];
                 const old = list.find((k) => k.id === id);
                 if (!old) return q;
                 const next = { ...old, ...patch };
@@ -518,12 +727,31 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
                 const merged = [...list.filter((k) => k.id !== id && k.frame !== next.frame), next].sort(
                     (a, b) => a.frame - b.frame,
                 );
-                return { ...q, [key]: merged };
+                return lane === "actor" ? withMove(q, sel, () => merged) : { ...q, [key]: merged };
             });
             show();
         },
         removeKey: (lane, id) => {
-            edit((q) => (lane === "actor" ? { ...q, actor: q.actor.filter((k) => k.id !== id) } : { ...q, camera: q.camera.filter((k) => k.id !== id) }));
+            const sel = get().selectedActor;
+            if (lane === "bone") {
+                const bone = get().selectedBone;
+                edit((q) => ({
+                    ...q,
+                    cast: (q.cast ?? []).map((c) =>
+                        c.id === sel && bone && c.bones?.[bone]
+                            ? { ...c, bones: { ...c.bones, [bone]: c.bones[bone].filter((k) => k.id !== id) } }
+                            : c,
+                    ),
+                }));
+                set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
+                show();
+                return;
+            }
+            edit((q) =>
+                lane === "actor"
+                    ? withMove(q, sel, (l) => l.filter((k) => k.id !== id))
+                    : { ...q, camera: q.camera.filter((k) => k.id !== id) },
+            );
             set((s) => (s.selectedKey?.id === id ? { selectedKey: null } : s));
             show();
         },
@@ -654,7 +882,7 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
             undoStack.length = 0;
             redoStack.length = 0;
             restoring = true;
-            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, frame: 0, undoN: 0, redoN: 0 });
+            set({ sequences, selectedId: sequences[0]?.id ?? null, selectedStrip: null, selectedTrack: null, selectedActor: null, selectedBone: null, frame: 0, undoN: 0, redoN: 0 });
             restoring = false;
         },
     };
@@ -665,10 +893,14 @@ animHooks.renamed.push((from, to) =>
     useNlaStore.setState((s) => ({
         sequences: s.sequences.map((q) => ({
             ...q,
-            tracks: q.tracks.map((t) => ({
-                ...t,
-                strips: t.strips.map((st) => (st.anim === from ? { ...st, anim: to } : st)),
-            })),
+            tracks: q.tracks.map((t) =>
+                t.cast
+                    ? t
+                    : {
+                          ...t,
+                          strips: t.strips.map((st) => (st.anim === from ? { ...st, anim: to } : st)),
+                      },
+            ),
         })),
     })),
 );

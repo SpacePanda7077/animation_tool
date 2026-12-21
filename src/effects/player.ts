@@ -26,6 +26,14 @@ export type ClipSource = {
     end: number;
     tracks: Tracks;
     fx: FxClip[];
+    /**
+     * Imported characters (movie): their effects and where an emitter is come from the character's own data instead
+     * of the editor's. `defs` replaces the effect list, `origin` places a clip's emitter at a frame, `sig` changes
+     * whenever the motion does (so cached runs restart).
+     */
+    defs?: EffectDef[];
+    origin?: (clip: FxClip, frame: number) => Origin | null;
+    sig?: string;
 };
 
 export type Playing = { sim: Sim; origin: Origin; tint?: string };
@@ -171,9 +179,12 @@ export class FxPlayer {
             this.runners.clear();
             return [];
         }
-        const effects = useEffectsStore.getState().effects;
+        const effects = an.defs ?? useEffectsStore.getState().effects;
         // anything that changes the skeleton's motion invalidates the cached runs
-        const tracksSig = `${an.name}|${an.fps}|${idOf(an.tracks)}|${setupSig()}`;
+        const tracksSig = an.origin
+            ? `${an.name}|${an.fps}|${an.sig ?? ""}`
+            : `${an.name}|${an.fps}|${idOf(an.tracks)}|${setupSig()}`;
+        const originOf = (clip: FxClip, f: number) => (an.origin ? an.origin(clip, f) : this.originAt(clip, f, tracksSig));
         const out: Playing[] = [];
         const alive = new Set<string>();
         for (const clip of an.fx) {
@@ -197,14 +208,14 @@ export class FxPlayer {
             // step up to the playhead, the emitter following its target through the animation
             while (r.t + STEP / 2 < want) {
                 const tf = (r.t + STEP) * an.fps;
-                const o = this.originAt(clip, clip.frame + tf, tracksSig);
+                const o = originOf(clip, clip.frame + tf);
                 if (!o) break;
                 // keyed parameters: the effect as it is at this moment
                 r.sim.def = defAt(d, clip, tf);
                 r.sim.step(STEP, o);
                 r.t += STEP;
             }
-            const origin = this.originAt(clip, frame, tracksSig);
+            const origin = originOf(clip, frame);
             if (origin && r.sim.particles.length)
                 out.push({
                     sim: r.sim,

@@ -1,6 +1,8 @@
 import { lookAt, sample, type AnimData } from "../game/game-components/animation";
-import { actorAt, cameraAt, sequenceEnd, type Camera, type Sequence } from "../game/game-components/nla";
-import { drawPreview, previewScene, stretched } from "../game/game-components/preview";
+import { actorAt, cameraAt, sequenceEnd, type Camera, type CastMember, type Sequence } from "../game/game-components/nla";
+import { castFrame, castMoveAt, castPreviewParts, packOf } from "../game/game-components/cast";
+import { castFxSource } from "../effects/cast-fx";
+import { drawPreview, previewScene, stretched, type PreviewPart } from "../game/game-components/preview";
 import { FxPlayer, type ClipSource } from "../effects/player";
 import { drawEffect } from "../effects/effect";
 import { Rect } from "../game/game-components/objects/objetcs/Rect";
@@ -37,6 +39,67 @@ export async function loadBackgrounds(seq: Sequence) {
     }
 }
 
+const castImages = new Map<string, HTMLImageElement>();
+/** a picture of an imported character (key = "<cast id>|<image name>"), or null while it loads */
+function castImage(seq: Sequence, key: string): HTMLImageElement | null {
+    let img = castImages.get(key);
+    if (!img) {
+        const i = key.indexOf("|");
+        const m = seq.cast?.find((c) => c.id === key.slice(0, i));
+        const src = m ? packOf(m).images?.[key.slice(i + 1)] : undefined;
+        if (!src) return null;
+        img = new Image();
+        img.src = src;
+        castImages.set(key, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+}
+
+/** wait until the pictures of every imported character are decoded (before exporting) */
+export async function loadCast(seq: Sequence) {
+    for (const m of seq.cast ?? []) {
+        for (const name of Object.keys(packOf(m).images ?? {})) {
+            castImage(seq, `${m.id}|${name}`);
+            try {
+                await castImages.get(`${m.id}|${name}`)?.decode();
+            } catch {
+                /* a broken picture is simply not drawn */
+            }
+        }
+    }
+}
+
+/** the box (world pixels) every imported character covers while the sequence plays; null without any */
+function castBounds(seq: Sequence): number[] | null {
+    if (!seq.cast?.length) return null;
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    const end = sequenceEnd(seq);
+    const stepN = Math.max(1, Math.floor(end / 12));
+    for (const m of seq.cast) {
+        if (m.hidden) continue;
+        for (let f = 0; f <= end; f += stepN) {
+            const cf = castFrame(m, seq, f);
+            const mv = castMoveAt(m, f);
+            for (const p of castPreviewParts(m, cf))
+                for (const q of stretched(p)) {
+                    let x = q.x;
+                    let y = q.y;
+                    if (mv) {
+                        const dx = (x - cf.root.x) * mv.scale * (mv.flip ? -1 : 1);
+                        const dy = (y - cf.root.y) * mv.scale;
+                        x = cf.root.x + mv.x + dx * Math.cos(mv.rot) - dy * Math.sin(mv.rot);
+                        y = cf.root.y + mv.y + dx * Math.sin(mv.rot) + dy * Math.cos(mv.rot);
+                    }
+                    box[0] = Math.min(box[0], x);
+                    box[1] = Math.min(box[1], y);
+                    box[2] = Math.max(box[2], x);
+                    box[3] = Math.max(box[3], y);
+                }
+        }
+    }
+    return isFinite(box[0]) ? box : null;
+}
+
 const sourceOf = (seq: Sequence, baked: AnimData): ClipSource => ({
     name: `seq:${seq.id}`,
     fps: seq.fps,
@@ -62,13 +125,13 @@ export function sceneAtFrame(baked: AnimData, g: number) {
 
 const autoCams = new WeakMap<AnimData, Map<string, Camera>>();
 /** a camera that shows the whole character through the sequence (used while the camera has no keys) */
-export function autoCamera(baked: AnimData, W: number, H: number): Camera {
+export function autoCamera(baked: AnimData, W: number, H: number, extra: number[] | null = null): Camera {
     let m = autoCams.get(baked);
     if (!m) autoCams.set(baked, (m = new Map()));
-    const k = `${W}x${H}`;
+    const k = `${W}x${H}:${extra?.join(",") ?? ""}`;
     const hit = m.get(k);
     if (hit) return hit;
-    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    const box = extra ? [...extra] : [Infinity, Infinity, -Infinity, -Infinity];
     const stepN = Math.max(1, Math.floor(baked.end / 12));
     for (let f = 0; f <= baked.end; f += stepN)
         for (const p of sceneAtFrame(baked, f).parts)
@@ -118,8 +181,16 @@ function bonePath(baked: AnimData, id: string) {
 
 /** where the camera looks at frame g: the target's position averaged over the last `smooth` frames */
 export function followPoint(seq: Sequence, baked: AnimData, g: number) {
-    const path = bonePath(baked, seq.follow.target);
+    // "cast:<id>" = an imported character: its root bone with its move on top
+    const castId = seq.follow.target.startsWith("cast:") ? seq.follow.target.slice(5) : "";
+    const member = castId ? seq.cast?.find((c) => c.id === castId) : undefined;
+    const path = member ? [] : bonePath(baked, seq.follow.target);
     const at = (f: number) => {
+        if (member) {
+            const cf = castFrame(member, seq, Math.max(0, f));
+            const mv = castMoveAt(member, Math.max(0, f));
+            return { x: cf.root.x + (mv?.x ?? 0), y: cf.root.y + (mv?.y ?? 0) };
+        }
         const c = Math.min(path.length - 1, Math.max(0, f));
         const i = Math.floor(c);
         const j = Math.min(path.length - 1, i + 1);
@@ -140,7 +211,7 @@ export function followPoint(seq: Sequence, baked: AnimData, g: number) {
 /** the camera at frame g: its keys (or the automatic one), looking at the follow target when that is on */
 export function cameraOf(seq: Sequence, baked: AnimData, g: number, W: number, H: number): Camera {
     const k = seq.camera.length ? cameraAt(seq.camera, g) : null;
-    const cam = k ? { x: k.x, y: k.y, zoom: k.zoom, rot: k.rot } : autoCamera(baked, W, H);
+    const cam = k ? { x: k.x, y: k.y, zoom: k.zoom, rot: k.rot } : autoCamera(baked, W, H, castBounds(seq));
     const f = seq.follow;
     if (!f.on) return cam;
     const p = followPoint(seq, baked, g);
@@ -224,8 +295,119 @@ export function drawShot(
         0.6 / (cam.zoom * (a?.scale ?? 1)),
     );
     if (player) for (const p of player.at(g, sourceOf(seq, baked))) drawEffect(ctx, p.sim, p.origin, p.tint);
+    drawCast(ctx, seq, g, cam.zoom, !!player);
     ctx.restore();
     ctx.restore();
+}
+
+/** the imported characters, in cast order (later = in front), each with its own move, size and mirroring */
+const castPlayers = new Map<string, FxPlayer>();
+function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom: number, withFx: boolean) {
+    for (const m of seq.cast ?? []) {
+        if (m.hidden) continue;
+        const cf = castFrame(m, seq, g);
+        const mv = castMoveAt(m, g);
+        ctx.save();
+        if (mv) {
+            ctx.translate(cf.root.x + mv.x, cf.root.y + mv.y);
+            ctx.rotate(mv.rot);
+            ctx.scale(mv.scale * (mv.flip ? -1 : 1), mv.scale);
+            ctx.translate(-cf.root.x, -cf.root.y);
+        }
+        drawPreview(ctx, castPreviewParts(m, cf), (key) => castImage(seq, key), 0.6 / (zoom * (mv?.scale ?? 1)));
+        // its effects, inside the same move / size / mirroring (a flipped character flips its trail too)
+        const src = withFx ? castFxSource(m, seq) : null;
+        if (src) {
+            let pl = castPlayers.get(m.id);
+            if (!pl) castPlayers.set(m.id, (pl = new FxPlayer()));
+            for (const p of pl.at(g, src)) drawEffect(ctx, p.sim, p.origin, p.tint);
+        } else castPlayers.delete(m.id);
+        ctx.restore();
+    }
+}
+
+const inTriangle = (px: number, py: number, a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) => {
+    const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
+    const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
+    const d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+};
+
+const hitsPart = (p: PreviewPart, x: number, y: number) => {
+    const pts = stretched(p);
+    if (p.kind === "mesh") {
+        for (let i = 0; i + 2 < p.indices.length; i += 3)
+            if (inTriangle(x, y, pts[p.indices[i]], pts[p.indices[i + 1]], pts[p.indices[i + 2]])) return true;
+        return false;
+    }
+    return inTriangle(x, y, pts[0], pts[1], pts[2]) || inTriangle(x, y, pts[0], pts[2], pts[3]);
+};
+
+/** a world point in a character's own space: undo its move, turn, size and mirroring */
+export function toCharacterSpace(
+    cf: { root: { x: number; y: number } },
+    mv: { x: number; y: number; rot: number; scale: number; flip: boolean } | null,
+    wx: number,
+    wy: number,
+    slop: number,
+) {
+    if (!mv) return { x: wx, y: wy, tol: slop };
+    const dx = wx - (cf.root.x + mv.x);
+    const dy = wy - (cf.root.y + mv.y);
+    const c = Math.cos(-mv.rot);
+    const s = Math.sin(-mv.rot);
+    const sc = mv.scale * (mv.flip ? -1 : 1);
+    return {
+        x: cf.root.x + (dx * c - dy * s) / sc,
+        y: cf.root.y + (dx * s + dy * c) / mv.scale,
+        tol: slop / mv.scale,
+    };
+}
+
+/** the bone of an imported character nearest to a world point (within `slop`), or null */
+export function pickBone(seq: Sequence, m: CastMember, g: number, wx: number, wy: number, slop: number): string | null {
+    const cf = castFrame(m, seq, g);
+    const { x, y, tol } = toCharacterSpace(cf, castMoveAt(m, g), wx, wy, slop);
+    let best: string | null = null;
+    let bestD = tol;
+    for (const [name, b] of Object.entries(cf.bones)) {
+        const vx = b.tipX - b.x;
+        const vy = b.tipY - b.y;
+        const l2 = vx * vx + vy * vy || 1;
+        const t = Math.max(0, Math.min(1, ((x - b.x) * vx + (y - b.y) * vy) / l2));
+        const d = Math.hypot(x - (b.x + vx * t), y - (b.y + vy * t));
+        if (d <= bestD) {
+            best = name;
+            bestD = d;
+        }
+    }
+    return best;
+}
+
+/**
+ * What is under a world point at sequence frame g: the id of the front-most imported character, "" for the
+ * project's own character, undefined for nothing. `slop` (world pixels) also catches a character by its bones.
+ */
+export function pickCharacter(seq: Sequence, baked: AnimData, g: number, wx: number, wy: number, slop: number): string | undefined {
+    const list = seq.cast ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (m.hidden) continue;
+        const cf = castFrame(m, seq, g);
+        const mv = castMoveAt(m, g);
+        // the point in the character's own space: undo its move, turn, size and mirroring
+        const { x, y, tol } = toCharacterSpace(cf, mv, wx, wy, slop);
+        if (castPreviewParts(m, cf).some((p) => hitsPart(p, x, y))) return m.id;
+        for (const b of Object.values(cf.bones)) {
+            const vx = b.tipX - b.x;
+            const vy = b.tipY - b.y;
+            const l2 = vx * vx + vy * vy || 1;
+            const t = Math.max(0, Math.min(1, ((x - b.x) * vx + (y - b.y) * vy) / l2));
+            if (Math.hypot(x - (b.x + vx * t), y - (b.y + vy * t)) <= tol) return m.id;
+        }
+    }
+    const own = sceneAtFrame(baked, g).parts.some((p) => hitsPart(p, wx, wy));
+    return own ? "" : undefined;
 }
 
 export type ShotOptions = { scale: number; effects: boolean; dropLoopFrame: boolean };
@@ -238,6 +420,7 @@ const frameCount = (seq: Sequence, o: ShotOptions) => {
 /** a ready-to-draw shot: `draw(i)` returns a canvas holding frame i (the same canvas every time) */
 export async function prepareShot(seq: Sequence, o: ShotOptions) {
     await loadBackgrounds(seq);
+    await loadCast(seq);
     const baked = bakedOf(seq);
     const W = Math.max(2, Math.round(seq.width * o.scale));
     const H = Math.max(2, Math.round(seq.height * o.scale));

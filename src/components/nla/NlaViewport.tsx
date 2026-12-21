@@ -1,12 +1,16 @@
 import { useEffect, useRef } from "react";
 import { useNlaStore, bakedOf } from "../../store/nla-store";
 import { useLayoutStore, clamp } from "../../store/layout-store";
-import { actorAt } from "../../game/game-components/nla";
-import { cameraOf, drawShot } from "../../export/nla-render";
+import { actorAt, type Sequence } from "../../game/game-components/nla";
+import { cameraOf, drawShot, pickBone, pickCharacter, toCharacterSpace } from "../../export/nla-render";
+import { castFrame, castMoveAt, packOf } from "../../game/game-components/cast";
 import { FxPlayer } from "../../effects/player";
 import Resizer from "../Resizer";
 
-type Tool = "character" | "camera";
+type Tool = "character" | "camera" | "bone";
+/** the move keys of the selected character (null = this project's own) */
+const moveKeys = (seq: Sequence, actor: string | null) =>
+    actor ? ((seq.cast ?? []).find((c) => c.id === actor)?.move ?? []) : seq.actor;
 type Drag = {
     tool: Tool;
     x0: number;
@@ -19,6 +23,19 @@ type Drag = {
     camStart: { x: number; y: number };
     /** the follow offset when the drag began */
     offStart: { x: number; y: number };
+    /** bone tool: the bone grabbed, and the pose it had when the drag began */
+    bone?: {
+        name: string;
+        cast: string;
+        cf: ReturnType<typeof castFrame>;
+        mv: ReturnType<typeof castMoveAt>;
+        head: { x: number; y: number };
+        p0: number;
+        rot: number;
+        x: number;
+        y: number;
+        parentRot: number;
+    };
 };
 
 /**
@@ -89,7 +106,7 @@ export default function NlaViewport() {
             const factor = e.deltaY > 0 ? 0.92 : 1.08;
             if (toolRef.current === "character") {
                 // wheel on the character tool sizes the character
-                const a = actorAt(seq.actor, f);
+                const a = actorAt(moveKeys(seq, s.selectedActor), f);
                 s.setActor(f, { scale: Math.max(0.05, (a?.scale ?? 1) * factor) });
                 return;
             }
@@ -109,8 +126,66 @@ export default function NlaViewport() {
         e.currentTarget.setPointerCapture(e.pointerId);
         s.stop();
         const f = Math.round(s.frame);
-        const a = actorAt(seq.actor, f) ?? { x: 0, y: 0, rot: 0 };
         const cam = cameraOf(seq, bakedOf(seq), f, seq.width, seq.height);
+        if (toolRef.current === "character") {
+            // click a character to pick it (and drag it right away): shot pixel -> world, undoing the camera
+            const r = e.currentTarget.getBoundingClientRect();
+            const { ox, oy, k } = box.current;
+            const sx = (e.clientX - r.left - ox) / k - seq.width / 2;
+            const sy = (e.clientY - r.top - oy) / k - seq.height / 2;
+            const c = Math.cos(cam.rot);
+            const si = Math.sin(cam.rot);
+            const hit = pickCharacter(
+                seq,
+                bakedOf(seq),
+                f,
+                cam.x + (sx * c - sy * si) / cam.zoom,
+                cam.y + (sx * si + sy * c) / cam.zoom,
+                8 / (k * cam.zoom),
+            );
+            if (hit !== undefined && (hit || null) !== st().selectedActor) {
+                s.selectActor(hit || null);
+                const own = seq.tracks.find((t) => (t.cast ?? "") === hit);
+                if (own) s.selectTrack(own.id);
+            }
+        }
+        let grabbed: Drag["bone"];
+        if (toolRef.current === "bone") {
+            const m = (seq.cast ?? []).find((c) => c.id === st().selectedActor);
+            if (!m) return;
+            const r = e.currentTarget.getBoundingClientRect();
+            const { ox, oy, k } = box.current;
+            const sx = (e.clientX - r.left - ox) / k - seq.width / 2;
+            const sy = (e.clientY - r.top - oy) / k - seq.height / 2;
+            const c = Math.cos(cam.rot);
+            const si = Math.sin(cam.rot);
+            const wx = cam.x + (sx * c - sy * si) / cam.zoom;
+            const wy = cam.y + (sx * si + sy * c) / cam.zoom;
+            // grab the bone under the pointer, else keep the one chosen in the panel
+            const name = pickBone(seq, m, f, wx, wy, 10 / (k * cam.zoom)) ?? st().selectedBone;
+            if (!name) return;
+            if (name !== st().selectedBone) s.selectBone(name);
+            const cf = castFrame(m, seq, f);
+            const b = cf.bones[name];
+            if (!b) return;
+            const mv = castMoveAt(m, f);
+            const p = toCharacterSpace(cf, mv, wx, wy, 0);
+            const parent = packOf(m).bones.find((q) => q.name === name)?.parent;
+            const now = cf.local[name] ?? { rotation: 0, x: 0, y: 0 };
+            grabbed = {
+                name,
+                cast: m.id,
+                cf,
+                mv,
+                head: { x: b.x, y: b.y },
+                p0: Math.atan2(p.y - b.y, p.x - b.x),
+                rot: now.rotation,
+                x: now.x,
+                y: now.y,
+                parentRot: (parent && cf.bones[parent]?.rotation) || 0,
+            };
+        }
+        const a = actorAt(moveKeys(seq, st().selectedActor), f) ?? { x: 0, y: 0, rot: 0 };
         drag.current = {
             tool: toolRef.current,
             x0: e.clientX,
@@ -120,6 +195,7 @@ export default function NlaViewport() {
             rotating: e.shiftKey,
             camStart: { x: cam.x, y: cam.y },
             offStart: { x: seq.follow.offX, y: seq.follow.offY },
+            bone: grabbed,
         };
         (document.activeElement as HTMLElement | null)?.blur();
     };
@@ -141,6 +217,30 @@ export default function NlaViewport() {
         const si = Math.sin(cam.rot);
         const wx = (sx * c - sy * si) / cam.zoom;
         const wy = (sx * si + sy * c) / cam.zoom;
+        if (d.tool === "bone" && d.bone) {
+            const bd = d.bone;
+            if (d.rotating) {
+                // shift: slide the bone (in its parent's frame)
+                const p0 = toCharacterSpace(bd.cf, bd.mv, 0, 0, 0);
+                const p1 = toCharacterSpace(bd.cf, bd.mv, wx, wy, 0);
+                const dx = p1.x - p0.x;
+                const dy = p1.y - p0.y;
+                const c2 = Math.cos(-bd.parentRot);
+                const s2 = Math.sin(-bd.parentRot);
+                s.setBoneKey(d.frame, bd.name, { x: bd.x + dx * c2 - dy * s2, y: bd.y + dx * s2 + dy * c2 });
+            } else {
+                // turn: the bone follows the pointer around its pivot
+                const r = e.currentTarget.getBoundingClientRect();
+                const sx2 = (e.clientX - r.left - box.current.ox) / k - seq.width / 2;
+                const sy2 = (e.clientY - r.top - box.current.oy) / k - seq.height / 2;
+                const wx2 = cam.x + (sx2 * c - sy2 * si) / cam.zoom;
+                const wy2 = cam.y + (sx2 * si + sy2 * c) / cam.zoom;
+                const p = toCharacterSpace(bd.cf, bd.mv, wx2, wy2, 0);
+                const turn = Math.atan2(p.y - bd.head.y, p.x - bd.head.x) - bd.p0;
+                s.setBoneKey(d.frame, bd.name, { rot: bd.rot + Math.atan2(Math.sin(turn), Math.cos(turn)) });
+            }
+            return;
+        }
         if (d.tool === "character") {
             if (d.rotating) s.setActor(d.frame, { rot: d.from.rot + sx * 0.01 });
             else s.setActor(d.frame, { x: d.from.x + wx, y: d.from.y + wy });
@@ -158,7 +258,7 @@ export default function NlaViewport() {
 
     return (
         <div
-            className="absolute z-20 flex flex-col rounded-lg border-2 border-[#ffd54f] bg-[#2e2c2c]"
+            className="absolute z-20 flex flex-col select-none rounded-lg border-2 border-[#ffd54f] bg-[#2e2c2c]"
             style={{
                 right: inspectorW + 8,
                 width: Math.min(previewW, window.innerWidth - leftW - inspectorW - 40),
@@ -177,6 +277,22 @@ export default function NlaViewport() {
                 <span className="font-semibold flex-1">CAMERA</span>
                 <button className={btn(tool === "character")} title="Drag to move the character (Shift = turn it). Keys the playhead frame." onClick={() => setTool("character")}>
                     character
+                </button>
+                <button className={btn(tool === "bone")} title="Pick an imported character's bone and drag it to turn it (Shift = slide it). Keys an override on the playhead frame." onClick={() => setTool("bone")}>
+                    bone
+                </button>
+                <button
+                    className={btn(false)}
+                    title="Turn the selected character to face the other way, from the playhead frame (keys it)"
+                    onClick={() => {
+                        const q = st().sequences.find((x) => x.id === st().selectedId);
+                        if (!q) return;
+                        const f = Math.round(st().frame);
+                        const cur = actorAt(moveKeys(q, st().selectedActor), f);
+                        st().setActor(f, { flip: !cur?.flip });
+                    }}
+                >
+                    flip ⇋
                 </button>
                 <button className={btn(tool === "camera")} title="Drag to move the camera (Shift = roll), wheel to zoom. Keys the playhead frame." onClick={() => setTool("camera")}>
                     camera
@@ -225,7 +341,7 @@ export default function NlaViewport() {
             </div>
             <canvas
                 ref={canvas}
-                className={`flex-1 min-h-0 w-full touch-none ${tool === "camera" ? "cursor-grab" : "cursor-move"}`}
+                className={`flex-1 min-h-0 w-full touch-none ${tool === "camera" ? "cursor-grab" : tool === "bone" ? "cursor-crosshair" : "cursor-move"}`}
                 onPointerDown={down}
                 onPointerMove={move}
                 onPointerUp={() => (drag.current = null)}
@@ -233,6 +349,8 @@ export default function NlaViewport() {
             <div className="px-2 py-1 border-t border-[#5a5555] text-[11px] text-[#878080]">
                 {tool === "character"
                     ? "Drag to move the character, Shift-drag to turn it, wheel to resize it. X / Y lock the direction. Each change keys the playhead frame; “+ key” keys it without moving."
+                    : tool === "bone"
+                    ? "Select an imported character, then drag one of its bones to turn it around its pivot (Shift-drag slides it). Each change keys an override on the playhead frame; set a key's override to 0 to hand the bone back to the animation."
                     : "Drag to move the camera, wheel to zoom, Shift-drag to roll. X / Y lock the direction. While the camera looks at something, dragging changes how far from it."}
             </div>
         </div>
