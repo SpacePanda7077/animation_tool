@@ -189,6 +189,7 @@ export default function NlaEditor() {
         return m ? packAnimations(m).map((a) => a.name) : names;
     };
     const animEndFor = (t: NlaTrack | undefined, name: string) => {
+        if (name === "") return 100000; // an empty strip can be any length
         const m = castOf(t);
         return m ? (packAnimations(m).find((a) => a.name === name)?.end ?? 1) : animEndOf(name);
     };
@@ -320,6 +321,14 @@ export default function NlaEditor() {
                             </option>
                         ))}
                     </select>
+                    <button
+                        className="text-xs rounded px-2 py-1 bg-[#4c4747] hover:bg-[#5d5757] disabled:opacity-40"
+                        disabled={!seq}
+                        title="Add an empty strip (plays no animation) at the playhead on the selected track. Drag its ends to resize it."
+                        onClick={() => st().addStrip("")}
+                    >
+                        + empty strip
+                    </button>
                     <Btn
                         title="Copy the selected strip right after itself (Shift+D)"
                         disabled={!strip}
@@ -549,7 +558,9 @@ export default function NlaEditor() {
                                             }}
                                         >
                                             {t.strips.map((s) => {
-                                                const known = t.cast
+                                                const known = s.anim === ""
+                                                    ? true
+                                                    : t.cast
                                                     ? !!castOf(t) && packAnimations(castOf(t)!).some((a) => a.name === s.anim)
                                                     : !!animations[s.anim] || s.anim === currentName;
                                                 const x = PAD + s.start * ppf;
@@ -607,7 +618,7 @@ export default function NlaEditor() {
                                                             />
                                                         )}
                                                         <span className="relative px-2 truncate pointer-events-none">
-                                                            {s.anim}
+                                                            {s.anim || "empty"}
                                                             {s.repeat !== 1 ? ` ×${Math.round(s.repeat * 100) / 100}` : ""}
                                                             {s.speed !== 1 ? ` ${s.speed}x` : ""}
                                                             {s.blend === "add" ? " +" : ""}
@@ -690,7 +701,11 @@ export default function NlaEditor() {
                                             })
                                         }
                                     >
-                                        {!stripNames.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>}
+                                        {strip.anim === "" ? (
+                                            <option value="">(empty)</option>
+                                        ) : (
+                                            !stripNames.includes(strip.anim) && <option value={strip.anim}>{strip.anim} (missing)</option>
+                                        )}
                                         {stripNames.map((n) => (
                                             <option key={n} value={n}>
                                                 {n}

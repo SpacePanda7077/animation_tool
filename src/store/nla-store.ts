@@ -564,7 +564,8 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
                 q.tracks.find((t) => (t.cast ?? null) === st.selectedActor) ??
                 q.tracks[q.tracks.length - 1];
             const member = track.cast ? q.cast?.find((c) => c.id === track.cast) : undefined;
-            const data = member ? packOf(member).animations?.[anim] : liveAnimations()[anim];
+            // an empty strip ("") plays nothing: it just holds the setup pose (and carries bone overrides, effects...) for a while
+            const data = anim === "" ? { end: 24 } : member ? packOf(member).animations?.[anim] : liveAnimations()[anim];
             if (!data) return;
             const strip: Strip = {
                 id: newId("st"),
