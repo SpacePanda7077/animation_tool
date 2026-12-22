@@ -167,6 +167,9 @@ export default function NlaEditor() {
         };
     }, [open, ppf]);
 
+    // hooks must run on every render, so this one sits above the early return below
+    const selectedBone = useNlaStore((s) => s.selectedBone);
+
     if (!open) return null;
 
     const trackOf = (q: Sequence, stripId: string) =>
@@ -189,7 +192,6 @@ export default function NlaEditor() {
         const m = castOf(t);
         return m ? (packAnimations(m).find((a) => a.name === name)?.end ?? 1) : animEndOf(name);
     };
-    const selectedBone = useNlaStore((s) => s.selectedBone);
     const selCast = seq && selectedActor ? seq.cast?.find((c) => c.id === selectedActor) : undefined;
     /** the track a new strip goes on: the selected one, else the first of the selected character */
     const addTrackOf =
