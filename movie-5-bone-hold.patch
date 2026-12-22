@@ -1,0 +1,60 @@
+From 94143c35622e547af68136350092f0c18b0ab31e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 13:38:56 +0100
+Subject: [PATCH] Movie: bone overrides hold before the first and after the
+ last key
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/components/nla/NlaPanels.tsx | 4 ++--
+ src/game/game-components/cast.ts | 4 +++-
+ src/game/game-components/nla.ts  | 2 +-
+ 3 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/src/components/nla/NlaPanels.tsx b/src/components/nla/NlaPanels.tsx
+index 6ac881e..cedf9b2 100644
+--- a/src/components/nla/NlaPanels.tsx
++++ b/src/components/nla/NlaPanels.tsx
+@@ -51,8 +51,8 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+                 </Field>
+                 <div className="text-[11px] text-[#878080] leading-relaxed">
+                     1 = this pose instead of the animation, 0 = the animation. Turn / x / y are added to the bone's setup
+-                    pose, like the animation's own values. The override only acts between its first and last key: add a key
+-                    with 0 to let go.
++                    pose, like the animation's own values. Before its first key and after its last the bone holds that key:
++                    add a key with 0 to let go. Every bone has its own keys, so you can pose as many bones as you like.
+                 </div>
+                 <Field label="to next">
+                     <select className={inputCls} value={bk.interp} onChange={(e) => set({ interp: e.target.value })}>
+diff --git a/src/game/game-components/cast.ts b/src/game/game-components/cast.ts
+index 1dd8fb7..ab5f389 100644
+--- a/src/game/game-components/cast.ts
++++ b/src/game/game-components/cast.ts
+@@ -35,7 +35,9 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+ 
+ /** a bone's override at sequence frame g (null = none acts there) */
+ export function boneKeyAt(keys: BoneKey[] | undefined, g: number): { rot: number; x: number; y: number; mix: number } | null {
+-    if (!keys?.length || g < keys[0].frame || g > keys[keys.length - 1].frame) return null;
++    if (!keys?.length) return null;
++    // before the first key and after the last the bone holds that key's pose (key a release, mix 0, to let go)
++    if (g <= keys[0].frame) return { rot: keys[0].rot, x: keys[0].x, y: keys[0].y, mix: keys[0].mix };
+     let i = 0;
+     while (i + 1 < keys.length && keys[i + 1].frame <= g) i++;
+     const a = keys[i];
+diff --git a/src/game/game-components/nla.ts b/src/game/game-components/nla.ts
+index ec6fc12..548febf 100644
+--- a/src/game/game-components/nla.ts
++++ b/src/game/game-components/nla.ts
+@@ -52,7 +52,7 @@ export type ActorKey = {
+ /**
+  * A key of a bone override on an imported character: what the bone does at `frame` INSTEAD of its animation
+  * (rotation / x / y added to the setup pose, like an animation's own offsets), blended in by `mix` (0 = the
+- * animation, 1 = this). The override only acts between its first and last key, so key a "release" (mix 0) to fade out.
++ * animation, 1 = this). Before its first key and after its last it holds that key; key a "release" (mix 0) to hand the bone back to the animation.
+  */
+ export type BoneKey = {
+     id: string;
+-- 
+2.43.0
+

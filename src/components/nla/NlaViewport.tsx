@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useNlaStore, bakedOf } from "../../store/nla-store";
 import { useLayoutStore, clamp } from "../../store/layout-store";
 import { actorAt, type Sequence } from "../../game/game-components/nla";
-import { cameraOf, drawShot, pickBone, pickCharacter, toCharacterSpace } from "../../export/nla-render";
+import { cameraOf, drawCastBones, drawShot, pickBone, pickCharacter, toCharacterSpace } from "../../export/nla-render";
 import { castFrame, castMoveAt, packOf } from "../../game/game-components/cast";
 import { FxPlayer } from "../../effects/player";
 import Resizer from "../Resizer";
@@ -86,6 +86,9 @@ export default function NlaViewport() {
             ctx.fillRect(0, 0, el.width, el.height);
             ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * ox, dpr * oy);
             drawShot(ctx, seq.width, seq.height, seq, bakedOf(seq), s.frame, player.current);
+            // the bone tool shows the selected imported character's bones
+            const cm = s.tool === "bone" ? (seq.cast ?? []).find((c) => c.id === s.selectedActor) : undefined;
+            if (cm) drawCastBones(ctx, seq.width, seq.height, seq, bakedOf(seq), s.frame, cm, s.selectedBone);
         };
         raf = requestAnimationFrame(draw);
         return () => cancelAnimationFrame(raf);

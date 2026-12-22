@@ -326,6 +326,65 @@ function drawCast(ctx: CanvasRenderingContext2D, seq: Sequence, g: number, zoom:
     }
 }
 
+/** the bones of one imported character, drawn over the shot (so they can be picked and dragged); the chosen bone is highlighted */
+export function drawCastBones(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    seq: Sequence,
+    baked: AnimData,
+    g: number,
+    m: CastMember,
+    chosen: string | null,
+) {
+    const cam = cameraOf(seq, baked, g, W, H);
+    const cf = castFrame(m, seq, g);
+    const mv = castMoveAt(m, g);
+    const keyed = m.bones ?? {};
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.clip();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(-cam.rot);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+    if (mv) {
+        ctx.translate(cf.root.x + mv.x, cf.root.y + mv.y);
+        ctx.rotate(mv.rot);
+        ctx.scale(mv.scale * (mv.flip ? -1 : 1), mv.scale);
+        ctx.translate(-cf.root.x, -cf.root.y);
+    }
+    const px = 1 / (cam.zoom * (mv?.scale ?? 1));
+    for (const [name, b] of Object.entries(cf.bones)) {
+        const dx = b.tipX - b.x;
+        const dy = b.tipY - b.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const w = Math.min(len * 0.14, 9 * px) + 2 * px;
+        const nx = (-dy / len) * w;
+        const ny = (dx / len) * w;
+        const hx = b.x + dx * 0.15;
+        const hy = b.y + dy * 0.15;
+        const on = name === chosen;
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(hx + nx, hy + ny);
+        ctx.lineTo(b.tipX, b.tipY);
+        ctx.lineTo(hx - nx, hy - ny);
+        ctx.closePath();
+        ctx.fillStyle = on ? "rgba(255,213,79,0.85)" : keyed[name]?.length ? "rgba(120,220,140,0.6)" : "rgba(120,170,255,0.45)";
+        ctx.fill();
+        ctx.lineWidth = (on ? 2 : 1) * px;
+        ctx.strokeStyle = on ? "#fff3c0" : "rgba(20,30,60,0.9)";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 3 * px, 0, Math.PI * 2);
+        ctx.fillStyle = on ? "#fff" : "#1b1a1a";
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
 const inTriangle = (px: number, py: number, a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) => {
     const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
     const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);

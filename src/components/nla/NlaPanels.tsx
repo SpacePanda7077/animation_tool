@@ -13,6 +13,22 @@ import { readCharacterFile } from "../../game/game-components/project";
 const st = () => useNlaStore.getState();
 
 /** the selected key of the character / camera rows */
+/** copy / paste / delete of the selected key (Ctrl+C / Ctrl+V paste on the playhead frame) */
+function KeyClipRow({ lane, id }: { lane: "actor" | "camera" | "bone"; id: string }) {
+    const clip = useNlaStore((s) => s.keyClip);
+    return (
+        <div className="flex gap-1 flex-wrap">
+            <Btn title="Copy this key (Ctrl+C)" onClick={() => st().copyKey()}>
+                copy
+            </Btn>
+            <Btn title="Paste the copied key on the playhead frame (Ctrl+V)" disabled={!clip} onClick={() => st().pasteKey()}>
+                paste
+            </Btn>
+            <Btn onClick={() => st().removeKey(lane, id)}>delete key</Btn>
+        </div>
+    );
+}
+
 export function NlaKeyPanel({ seq }: { seq: Sequence }) {
     const sel = useNlaStore((s) => s.selectedKey);
     const actorId = useNlaStore((s) => s.selectedActor);
@@ -61,7 +77,7 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
                         <option value="step">Hold</option>
                     </select>
                 </Field>
-                <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
+                <KeyClipRow lane={sel.lane} id={sel.id} />
             </>
         );
     }
@@ -107,7 +123,7 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
                     <option value="step">Hold</option>
                 </select>
             </Field>
-            <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
+            <KeyClipRow lane={sel.lane} id={sel.id} />
             <div className="text-[11px] text-[#878080]">
                 Drag the character or camera in the camera view to add keys on the playhead frame. Size and flip show in the shot / video only (not in a baked animation).
             </div>

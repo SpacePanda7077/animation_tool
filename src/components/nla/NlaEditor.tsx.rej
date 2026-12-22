@@ -1,0 +1,25 @@
+diff a/src/components/nla/NlaEditor.tsx b/src/components/nla/NlaEditor.tsx	(rejected hunks)
+@@ -327,6 +330,23 @@ export default function NlaEditor() {
+                             </option>
+                         ))}
+                     </select>
++                    <span className="w-px h-5 bg-[#5a5555]" />
++                    <button
++                        className="text-xs rounded px-2 py-1 bg-[#4c4747] hover:bg-[#5d5757] disabled:opacity-40"
++                        disabled={!seq}
++                        title="Copy every key: the selected character's moves and bone overrides, and the camera's (Ctrl+Shift+C, or Ctrl+C with no key selected)"
++                        onClick={() => st().copyAllKeys()}
++                    >
++                        copy all keys
++                    </button>
++                    <button
++                        className="text-xs rounded px-2 py-1 bg-[#4c4747] hover:bg-[#5d5757] disabled:opacity-40"
++                        disabled={!seq || !keyClip}
++                        title="Paste the copied keys with the first one on the playhead frame (Ctrl+V). Select another character first to paste onto it."
++                        onClick={() => st().pasteKey()}
++                    >
++                        paste keys
++                    </button>
+                     <Btn
+                         title="Copy the selected strip right after itself (Shift+D)"
+                         disabled={!strip}

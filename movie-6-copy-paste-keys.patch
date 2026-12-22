@@ -1,0 +1,157 @@
+From cd70bf257cab9791363f3c757409a117512aaa7d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 14:04:31 +0100
+Subject: [PATCH] Movie: copy and paste keys (Ctrl+C / Ctrl+V)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012RE9UerwKDHqCj2aFFmWex
+---
+ src/components/nla/NlaEditor.tsx |  7 ++++
+ src/components/nla/NlaPanels.tsx | 20 +++++++++--
+ src/store/nla-store.ts           | 60 ++++++++++++++++++++++++++++++++
+ 3 files changed, 85 insertions(+), 2 deletions(-)
+
+diff --git a/src/components/nla/NlaEditor.tsx b/src/components/nla/NlaEditor.tsx
+index cd456d3..b7556e4 100644
+--- a/src/components/nla/NlaEditor.tsx
++++ b/src/components/nla/NlaEditor.tsx
+@@ -77,6 +77,13 @@ export default function NlaEditor() {
+                 return;
+             }
+             if (inField) return;
++            if ((e.ctrlKey || e.metaKey) && (e.code === "KeyC" || e.code === "KeyV")) {
++                // copy / paste the selected key (paste goes on the playhead frame)
++                e.preventDefault();
++                if (e.code === "KeyC") st().copyKey();
++                else st().pasteKey();
++                return;
++            }
+             if (e.code === "Space") {
+                 e.preventDefault();
+                 if (st().playing) st().stop();
+diff --git a/src/components/nla/NlaPanels.tsx b/src/components/nla/NlaPanels.tsx
+index 6ac881e..382cb83 100644
+--- a/src/components/nla/NlaPanels.tsx
++++ b/src/components/nla/NlaPanels.tsx
+@@ -13,6 +13,22 @@ import { readCharacterFile } from "../../game/game-components/project";
+ const st = () => useNlaStore.getState();
+ 
+ /** the selected key of the character / camera rows */
++/** copy / paste / delete of the selected key (Ctrl+C / Ctrl+V paste on the playhead frame) */
++function KeyClipRow({ lane, id }: { lane: "actor" | "camera" | "bone"; id: string }) {
++    const clip = useNlaStore((s) => s.keyClip);
++    return (
++        <div className="flex gap-1 flex-wrap">
++            <Btn title="Copy this key (Ctrl+C)" onClick={() => st().copyKey()}>
++                copy
++            </Btn>
++            <Btn title="Paste the copied key on the playhead frame (Ctrl+V)" disabled={!clip} onClick={() => st().pasteKey()}>
++                paste
++            </Btn>
++            <Btn onClick={() => st().removeKey(lane, id)}>delete key</Btn>
++        </div>
++    );
++}
++
+ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+     const sel = useNlaStore((s) => s.selectedKey);
+     const actorId = useNlaStore((s) => s.selectedActor);
+@@ -61,7 +77,7 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+                         <option value="step">Hold</option>
+                     </select>
+                 </Field>
+-                <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
++                <KeyClipRow lane={sel.lane} id={sel.id} />
+             </>
+         );
+     }
+@@ -107,7 +123,7 @@ export function NlaKeyPanel({ seq }: { seq: Sequence }) {
+                     <option value="step">Hold</option>
+                 </select>
+             </Field>
+-            <Btn onClick={() => st().removeKey(sel.lane, sel.id)}>delete key</Btn>
++            <KeyClipRow lane={sel.lane} id={sel.id} />
+             <div className="text-[11px] text-[#878080]">
+                 Drag the character or camera in the camera view to add keys on the playhead frame. Size and flip show in the shot / video only (not in a baked animation).
+             </div>
+diff --git a/src/store/nla-store.ts b/src/store/nla-store.ts
+index 8499abb..b43ab24 100644
+--- a/src/store/nla-store.ts
++++ b/src/store/nla-store.ts
+@@ -119,6 +119,12 @@ type NlaStore = {
+     removeStrip: (id: string) => void;
+     duplicateStrip: (id: string) => void;
+     selectKey: (k: NlaStore["selectedKey"]) => void;
++    /** the copied key (a character move key, a camera key or a bone override key) */
++    keyClip: { lane: "actor" | "camera" | "bone"; key: ActorKey | CamKey | BoneKey } | null;
++    /** copy the selected key */
++    copyKey: () => void;
++    /** paste the copied key on the playhead frame: a move key goes to the selected character, a bone key to the selected bone */
++    pasteKey: () => void;
+     /** set values of the character's key on `frame` (made from the current motion when there is none) */
+     setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
+     setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
+@@ -647,6 +653,60 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
+             show();
+         },
+         selectKey: (selectedKey) => set({ selectedKey }),
++        keyClip: null,
++        copyKey: () => {
++            const q = current(get());
++            const k = get().selectedKey;
++            if (!q || !k) return;
++            const sel = get().selectedActor;
++            const bone = get().selectedBone;
++            const list: { id: string }[] | undefined =
++                k.lane === "camera"
++                    ? q.camera
++                    : k.lane === "actor"
++                    ? moveList(q, sel)
++                    : sel && bone
++                    ? q.cast?.find((c) => c.id === sel)?.bones?.[bone]
++                    : undefined;
++            const key = list?.find((x) => x.id === k.id);
++            if (key) set({ keyClip: { lane: k.lane, key: JSON.parse(JSON.stringify(key)) } });
++        },
++        pasteKey: () => {
++            const q = current(get());
++            const clip = get().keyClip;
++            if (!q || !clip) return;
++            const f = Math.max(0, Math.round(get().frame));
++            const sel = get().selectedActor;
++            const bone = get().selectedBone;
++            if (clip.lane === "bone" && !(sel && bone && q.cast?.some((c) => c.id === sel))) return;
++            const id = newId(clip.lane === "camera" ? "ck" : clip.lane === "bone" ? "bk" : "ak");
++            const next = { ...clip.key, id, frame: f } as ActorKey & CamKey & BoneKey;
++            if (clip.lane === "camera") {
++                edit((s) => ({
++                    ...s,
++                    camera: [...s.camera.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
++                }));
++            } else if (clip.lane === "actor") {
++                edit((s) => withMove(s, sel, (l) => [...l.filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame)));
++            } else {
++                edit((s) => ({
++                    ...s,
++                    cast: (s.cast ?? []).map((c) =>
++                        c.id === sel && bone
++                            ? {
++                                  ...c,
++                                  bones: {
++                                      ...c.bones,
++                                      [bone]: [...(c.bones?.[bone] ?? []).filter((k) => k.frame !== f), next].sort((a, b) => a.frame - b.frame),
++                                  },
++                              }
++                            : c,
++                    ),
++                }));
++            }
++            set({ selectedKey: { lane: clip.lane, id } });
++            show();
++        },
+         setActor: (frame, patch) => {
+             const q = current(get());
+             if (!q) return;
+-- 
+2.43.0
+

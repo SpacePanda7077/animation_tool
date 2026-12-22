@@ -119,6 +119,14 @@ type NlaStore = {
     removeStrip: (id: string) => void;
     duplicateStrip: (id: string) => void;
     selectKey: (k: NlaStore["selectedKey"]) => void;
+    /** the copied keys: character move keys, camera keys and bone override keys (`bone` = which bone, for bone keys) */
+    keyClip: { lane: "actor" | "camera" | "bone"; bone?: string; key: ActorKey | CamKey | BoneKey }[] | null;
+    /** copy the selected key */
+    copyKey: () => void;
+    /** copy every key of the selected character (its moves and all its bone overrides) and the camera's, or just those from `from` to `to` frames */
+    copyAllKeys: (range?: { from: number; to: number }) => void;
+    /** paste the copied keys with the first one on the playhead frame (moves go to the selected character, bone keys to the bone of the same name, or the selected bone for a single key) */
+    pasteKey: () => void;
     /** set values of the character's key on `frame` (made from the current motion when there is none) */
     setActor: (frame: number, patch: Partial<Omit<ActorKey, "id" | "frame">>) => void;
     setCamera: (frame: number, patch: Partial<Omit<CamKey, "id" | "frame">>, base: Camera) => void;
@@ -648,6 +656,95 @@ export const useNlaStore = create<NlaStore>()((set, get) => {
             show();
         },
         selectKey: (selectedKey) => set({ selectedKey }),
+        keyClip: null,
+        copyKey: () => {
+            const q = current(get());
+            const k = get().selectedKey;
+            if (!q || !k) return;
+            const sel = get().selectedActor;
+            const bone = get().selectedBone;
+            const list: { id: string }[] | undefined =
+                k.lane === "camera"
+                    ? q.camera
+                    : k.lane === "actor"
+                    ? moveList(q, sel)
+                    : sel && bone
+                    ? q.cast?.find((c) => c.id === sel)?.bones?.[bone]
+                    : undefined;
+            const key = list?.find((x) => x.id === k.id);
+            if (key) set({ keyClip: [{ lane: k.lane, key: JSON.parse(JSON.stringify(key)) }] });
+        },
+        copyAllKeys: (range) => {
+            const q = current(get());
+            if (!q) return;
+            const sel = get().selectedActor;
+            const inR = (f: number) => !range || (f >= range.from && f <= range.to);
+            const clip: NonNullable<NlaStore["keyClip"]> = [];
+            const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+            for (const k of moveList(q, sel)) if (inR(k.frame)) clip.push({ lane: "actor", key: clone(k) });
+            const m = sel ? q.cast?.find((c) => c.id === sel) : undefined;
+            for (const [bone, list] of Object.entries(m?.bones ?? {}))
+                for (const k of list) if (inR(k.frame)) clip.push({ lane: "bone", bone, key: clone(k) });
+            for (const k of q.camera) if (inR(k.frame)) clip.push({ lane: "camera", key: clone(k) });
+            if (clip.length) set({ keyClip: clip });
+        },
+        pasteKey: () => {
+            const q = current(get());
+            const clip = get().keyClip;
+            if (!q || !clip?.length) return;
+            const at = Math.max(0, Math.round(get().frame));
+            const sel = get().selectedActor;
+            const selBone = get().selectedBone;
+            const member = sel ? q.cast?.find((c) => c.id === sel) : undefined;
+            const boneNames = new Set(member ? packOf(member).bones.map((b) => b.name) : []);
+            const first = Math.min(...clip.map((c) => c.key.frame));
+            const put = <T extends { id: string; frame: number }>(list: T[], items: T[]) => {
+                const frames = new Set(items.map((i) => i.frame));
+                return [...list.filter((k) => !frames.has(k.frame)), ...items].sort((a, b) => a.frame - b.frame);
+            };
+            const moves: ActorKey[] = [];
+            const cams: CamKey[] = [];
+            const bones: Record<string, BoneKey[]> = {};
+            let last: { lane: "actor" | "camera" | "bone"; id: string } | null = null;
+            for (const c of clip) {
+                const frame = Math.max(0, at + c.key.frame - first);
+                const id = newId(c.lane === "camera" ? "ck" : c.lane === "bone" ? "bk" : "ak");
+                const next = { ...c.key, id, frame };
+                if (c.lane === "camera") cams.push(next as CamKey);
+                else if (c.lane === "actor") moves.push(next as ActorKey);
+                else {
+                    // a bone key goes to the bone it came from (when this character has it); a single copied key goes to the selected bone
+                    const bone = clip.length === 1 || !c.bone ? selBone : boneNames.has(c.bone) ? c.bone : null;
+                    if (!member || !bone) continue;
+                    (bones[bone] ??= []).push(next as BoneKey);
+                }
+                last = { lane: c.lane, id };
+            }
+            if (!moves.length && !cams.length && !Object.keys(bones).length) return;
+            edit((s) => {
+                let out: Sequence = s;
+                if (moves.length) out = withMove(out, sel, (l) => put(l, moves));
+                if (cams.length) out = { ...out, camera: put(out.camera, cams) };
+                if (Object.keys(bones).length)
+                    out = {
+                        ...out,
+                        cast: (out.cast ?? []).map((c) =>
+                            c.id === sel
+                                ? {
+                                      ...c,
+                                      bones: {
+                                          ...c.bones,
+                                          ...Object.fromEntries(Object.entries(bones).map(([b, l]) => [b, put(c.bones?.[b] ?? [], l)])),
+                                      },
+                                  }
+                                : c,
+                        ),
+                    };
+                return out;
+            });
+            set({ selectedKey: clip.length === 1 ? last : null });
+            show();
+        },
         setActor: (frame, patch) => {
             const q = current(get());
             if (!q) return;
