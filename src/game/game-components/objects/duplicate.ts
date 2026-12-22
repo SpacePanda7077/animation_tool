@@ -8,8 +8,19 @@ import { useObjectsStore } from "../../../store/object-store";
 /** how far (world units) a copy is shifted so it doesn't hide the original */
 const SHIFT = 20;
 
+/** "Arm copy", then "Arm copy 2"...: a name no other bone or part has (bones are told apart by name in the animation export, so copies must not share one) */
+function freeName(base: string, taken: Set<string>): string {
+    const root = base.replace(/ copy( \d+)?$/, "");
+    let n = `${root} copy`;
+    for (let i = 2; taken.has(n); i++) n = `${root} copy ${i}`;
+    taken.add(n);
+    return n;
+}
+
+const takenNames = () => new Set(useObjectsStore.getState().objects.map((o: { name: string }) => o.name));
+
 /** Copy one rect or sprite: same look, shifted, right in front of the original and in the same bone group. */
-function duplicateRect(builder: ObjectBuilder, src: Rect): Rect {
+function duplicateRect(builder: ObjectBuilder, src: Rect, taken: Set<string> = takenNames()): Rect {
     const s = src.snapshot();
     const base = {
         x: s.x,
@@ -30,7 +41,7 @@ function duplicateRect(builder: ObjectBuilder, src: Rect): Rect {
               : builder.rect({ ...base, color: s.color });
     copy.restore({
         ...s,
-        name: `${src.name} copy`,
+        name: freeName(src.name, taken),
         x: s.x + SHIFT,
         y: s.y + SHIFT,
     });
@@ -40,7 +51,7 @@ function duplicateRect(builder: ObjectBuilder, src: Rect): Rect {
 }
 
 /** Copy a bone and everything below it (child bones, and the rects they control). */
-function duplicateBoneTree(builder: ObjectBuilder, root: Bone): Bone {
+function duplicateBoneTree(builder: ObjectBuilder, root: Bone, taken: Set<string>): Bone {
     const map = new Map<Bone, Bone>();
 
     const copyBone = (src: Bone, parent: Bone | null): Bone => {
@@ -51,7 +62,7 @@ function duplicateBoneTree(builder: ObjectBuilder, root: Bone): Bone {
             src.length,
             parent,
         );
-        nb.name = `${src.name} copy`;
+        nb.name = freeName(src.name, taken);
         nb.connected = src.connected;
         nb.offX = src.offX;
         nb.offY = src.offY;
@@ -88,7 +99,7 @@ function duplicateBoneTree(builder: ObjectBuilder, root: Bone): Bone {
     for (const [srcBone, newBone] of map) {
         for (const a of [...srcBone.attachments]) {
             if (!(a instanceof Rect)) continue;
-            const c = duplicateRect(builder, a);
+            const c = duplicateRect(builder, a, taken);
             c.attach(newBone);
             copies.push(c);
         }
@@ -119,7 +130,8 @@ export function duplicateSelection(builder: ObjectBuilder) {
     const roots = picked.filter(
         (b) => !picked.some((o) => o !== b && b.isDescendantOf(o)),
     );
-    const copies = roots.map((b) => duplicateBoneTree(builder, b));
+    const taken = takenNames();
+    const copies = roots.map((b) => duplicateBoneTree(builder, b, taken));
     if (copies.length) Bone.setSelection(copies);
     state.bump();
     return copies;
