@@ -112,6 +112,27 @@ export class Game extends Scene {
         Bone.setView({ ghost: on });
         EventBus.emit("ghost-changed", on);
     }
+    /** Ctrl+H hides everything except the selection, Alt+H shows everything again (like Blender). */
+    private onHideKey = (e: KeyboardEvent) => {
+        const t = e.target as HTMLElement | null;
+        if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
+        // e.code: on a Mac, Alt changes the character in e.key
+        const hide = (e.ctrlKey || e.metaKey) && !e.altKey;
+        const show = e.altKey && !e.ctrlKey && !e.metaKey;
+        if (e.code !== "KeyH" || (!hide && !show)) return;
+        e.preventDefault(); // Ctrl+H is the browser's history
+        if (Bone.modal || Bone.selectionLocked) return;
+        const { objects, selected } = useObjectsStore.getState();
+        if (show) {
+            for (const o of objects) if (o.alive && o.hidden) o.setVisible(true);
+        } else {
+            const keep = new Set<unknown>([...Bone.selection, ...Rect.group, selected]);
+            for (const c of IKConstraint.group) keep.add(c.targetBone).add(c.poleBone);
+            if (![...keep].some(Boolean)) return; // nothing selected: don't blank the screen
+            for (const o of objects) if (o.alive && !o.hidden && !keep.has(o)) o.setVisible(false);
+        }
+        useObjectsStore.getState().bump();
+    };
     private onPointKey = (e: KeyboardEvent) => {
         if (e.code !== "Delete" && e.code !== "Backspace") return;
         const t = e.target as HTMLElement | null;
@@ -186,6 +207,7 @@ export class Game extends Scene {
         Rect.setUi(1);
         this.input.keyboard?.on("keydown", this.onGhostKey);
         this.input.keyboard?.on("keydown", this.onSelectAllKey);
+        this.input.keyboard?.on("keydown", this.onHideKey);
         EventBus.on("toggle-ghost", this.onToggleGhost);
         EventBus.on("split-shift", this.onSplitShift);
 
@@ -298,6 +320,7 @@ export class Game extends Scene {
             EventBus.off("toggle-ghost", this.onToggleGhost);
             EventBus.off("split-shift", this.onSplitShift);
             this.input?.keyboard?.off("keydown", this.onPointKey);
+            this.input?.keyboard?.off("keydown", this.onHideKey);
             this.input?.keyboard?.off("keydown", this.onGhostKey);
             this.input?.keyboard?.off("keydown", this.onSelectAllKey);
             Bone.all.clear();
