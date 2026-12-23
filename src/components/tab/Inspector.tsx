@@ -5,6 +5,10 @@ import { Sprite } from "../../game/game-components/objects/objetcs/Sprite";
 import { Mesh } from "../../game/game-components/objects/objetcs/Mesh";
 import { deleteObject } from "../../game/game-components/objects/delete";
 import { Bone } from "../../game/game-components/objects/objetcs/Bone";
+import {
+    isPicked,
+    pickFromList,
+} from "../../game/game-components/objects/list-select";
 import { IKConstraint } from "../../game/game-components/ik";
 import { EventBus } from "../../game/EventBus";
 import {
@@ -633,7 +637,9 @@ function Layers() {
         const rects = o.attachments
             .filter((a): a is Rect => a instanceof Rect)
             .sort((a, b) => objects.indexOf(a) - objects.indexOf(b));
-        return [...o.children, ...rects];
+        // a stale link (a bone that was moved or deleted) must not show the same bone twice
+        const kids = o.children.filter((c) => c.alive && c.parent === o);
+        return [...kids, ...rects];
     };
 
     const onDragOver = (e: React.DragEvent<HTMLDivElement>, target: Obj) => {
@@ -697,7 +703,9 @@ function Layers() {
             <div key={o.id}>
                 <div
                     draggable
-                    onClick={() => o.select()}
+                    onClick={(e) =>
+                        pickFromList(o, e.ctrlKey || e.metaKey || e.shiftKey)
+                    }
                     onDragStart={(e) => {
                         e.stopPropagation();
                         dragRef.current = o;
@@ -711,7 +719,9 @@ function Layers() {
                     style={{ marginLeft: depth * 16 }}
                     className={[
                         "px-3 py-1.5 rounded-md text-white cursor-grab select-none border-2 text-sm flex items-center gap-2",
-                        selected === o ? "bg-[#4c4747]" : "bg-[#3a3737]",
+                        selected === o || isPicked(o)
+                            ? "bg-[#4c4747]"
+                            : "bg-[#3a3737]",
                         dragging === o ? "opacity-40" : "",
                         o.visible ? "" : "text-[#878080]",
                         isDrop && drop?.zone === "inside"

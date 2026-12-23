@@ -1,0 +1,81 @@
+diff --git a/src/game/game-components/objects/objetcs/Bone.ts b/src/game/game-components/objects/objetcs/Bone.ts
+index 1e24b1a..f2f420d 100644
+--- a/src/game/game-components/objects/objetcs/Bone.ts
++++ b/src/game/game-components/objects/objetcs/Bone.ts
+@@ -90,6 +90,14 @@ export class Bone {
+     /** the hierarchy changed (Ctrl+K / Ctrl+D) */
+     static onStructureChange: (() => void) | null = null;
+     private static count = 0;
++
++    /** after a project is loaded: new bones must get ids above every loaded one, or they would share an id with a loaded bone */
++    static reserveIds(ids: Iterable<string>) {
++        for (const id of ids) {
++            const n = Number(/^bone-(\d+)$/.exec(id)?.[1]);
++            if (Number.isFinite(n)) Bone.count = Math.max(Bone.count, n);
++        }
++    }
+     /** bones are always drawn in front of everything (they don't take part in layering) */
+     static readonly DEPTH = 100000;
+ 
+diff --git a/src/game/game-components/objects/objetcs/Rect.ts b/src/game/game-components/objects/objetcs/Rect.ts
+index 2317298..b18b0be 100644
+--- a/src/game/game-components/objects/objetcs/Rect.ts
++++ b/src/game/game-components/objects/objetcs/Rect.ts
+@@ -61,6 +61,14 @@ export class Rect implements BoneAttachment {
+ 
+     private static count = 0;
+ 
++    /** after a project is loaded: new objects must get ids above every loaded one */
++    static reserveIds(ids: Iterable<string>) {
++        for (const id of ids) {
++            const n = Number(/^rect-(\d+)$/.exec(id)?.[1]);
++            if (Number.isFinite(n)) Rect.count = Math.max(Rect.count, n);
++        }
++    }
++
+     /** Several rects picked with the box select: outlined, and they move together. A group of one is not a group. */
+     static group = new Set<Rect>();
+ 
+diff --git a/src/game/game-components/project.ts b/src/game/game-components/project.ts
+index dc2471a..b2cbce3 100644
+--- a/src/game/game-components/project.ts
++++ b/src/game/game-components/project.ts
+@@ -264,6 +264,28 @@ export async function applyProject(
+         return { ok: false, warnings: ["Not an animation_tool project file."] };
+     }
+ 
++    // a damaged save can list the same bone / part twice: that would build two live copies of it
++    {
++        const uniq = <T extends { id: string }>(list: T[], what: string) => {
++            const seen = new Set<string>();
++            const out = list.filter((x) => !seen.has(x.id) && !!seen.add(x.id));
++            if (out.length !== list.length)
++                warnings.push(
++                    `${list.length - out.length} duplicate ${what} in the file were ignored.`,
++                );
++            return out;
++        };
++        doc.bones = uniq(doc.bones, "bone(s)");
++        doc.parts = uniq(doc.parts, "part(s)");
++        // the parent link is the truth: rebuild every children list from it
++        const ids = new Set(doc.bones.map((b) => b.id));
++        for (const b of doc.bones) b.children = [];
++        for (const b of doc.bones) {
++            if (b.parent && !ids.has(b.parent)) b.parent = null;
++            if (b.parent) doc.bones.find((p) => p.id === b.parent)!.children.push(b.id);
++        }
++    }
++
+     history.hold();
+     try {
+         IKConstraint.destroyAll();
+@@ -365,6 +387,9 @@ export async function applyProject(
+             partPairs.push({ obj: part, id: p.id });
+         }
+         rekeyAll(partPairs, reg);
++        // new objects must not reuse an id of a loaded one
++        Bone.reserveIds(doc.bones.map((b) => b.id));
++        Rect.reserveIds(doc.parts.map((p) => p.id));
+ 
+         const createdPartIds = partPairs.map((p) => p.obj.id);
+ 

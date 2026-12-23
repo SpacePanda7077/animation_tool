@@ -165,6 +165,14 @@ const wrapPi = (a: number) => {
     a = ((a % t) + t) % t;
     return a > Math.PI ? a - t : a;
 };
+/** is this bone the target or the pole of an IK (a marker bone, or an ordinary bone that was picked for it)? */
+function ikHandleRole(b: Bone): "target" | "pole" | null {
+    for (const c of IKConstraint.all) {
+        if (c.targetBone === b) return "target";
+        if (c.poleBone === b) return "pole";
+    }
+    return null;
+}
 /** setup (not posed) world angle of a bone */
 const setupAngle = (b: Bone): number => b.rel + (b.parent ? setupAngle(b.parent) : 0);
 
@@ -1116,6 +1124,31 @@ class Animation {
                 rot = -rot;
                 if (target.parent) y = -y;
                 else x = -x;
+            } else if (
+                flip &&
+                reg instanceof Bone &&
+                reg !== target &&
+                ikHandleRole(reg) !== null &&
+                ikHandleRole(reg) === ikHandleRole(target) &&
+                !!reg.parent === !!target.parent
+            ) {
+                // Swap for an IK target / pole: the other side must reach the same PLACE, not copy the same offset.
+                // x / y are measured from each marker's own rest position, and the two sides rest in different
+                // places (arm targets sit far apart), so copying them raw sends the hand somewhere else.
+                if (!reg.parent) {
+                    x += reg.baseX - target.baseX;
+                    y += reg.baseY - target.baseY;
+                } else {
+                    // a pole is measured from its parent target, in that target's rotated frame
+                    const turn =
+                        setupAngle(reg.parent) - setupAngle(target.parent!);
+                    const wx = reg.offX + x;
+                    const wy = reg.offY + y;
+                    const cs = Math.cos(turn);
+                    const sn = Math.sin(turn);
+                    x = wx * cs - wy * sn - target.offX;
+                    y = wx * sn + wy * cs - target.offY;
+                }
             }
             const frame = at + c.df;
             end = Math.max(end, frame);

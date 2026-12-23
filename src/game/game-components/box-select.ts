@@ -148,6 +148,8 @@ export class BoxSelect {
             Rect.setGroup([]);
             if (picked.length === 1) picked[0].select();
         }
+        // the layers list re-reads which rows are picked
+        useObjectsStore.getState().bump();
     }
 }
 

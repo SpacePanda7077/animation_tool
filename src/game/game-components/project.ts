@@ -264,6 +264,28 @@ export async function applyProject(
         return { ok: false, warnings: ["Not an animation_tool project file."] };
     }
 
+    // a damaged save can list the same bone / part twice: that would build two live copies of it
+    {
+        const uniq = <T extends { id: string }>(list: T[], what: string) => {
+            const seen = new Set<string>();
+            const out = list.filter((x) => !seen.has(x.id) && !!seen.add(x.id));
+            if (out.length !== list.length)
+                warnings.push(
+                    `${list.length - out.length} duplicate ${what} in the file were ignored.`,
+                );
+            return out;
+        };
+        doc.bones = uniq(doc.bones, "bone(s)");
+        doc.parts = uniq(doc.parts, "part(s)");
+        // the parent link is the truth: rebuild every children list from it
+        const ids = new Set(doc.bones.map((b) => b.id));
+        for (const b of doc.bones) b.children = [];
+        for (const b of doc.bones) {
+            if (b.parent && !ids.has(b.parent)) b.parent = null;
+            if (b.parent) doc.bones.find((p) => p.id === b.parent)!.children.push(b.id);
+        }
+    }
+
     history.hold();
     try {
         IKConstraint.destroyAll();
@@ -365,6 +387,9 @@ export async function applyProject(
             partPairs.push({ obj: part, id: p.id });
         }
         rekeyAll(partPairs, reg);
+        // new objects must not reuse an id of a loaded one
+        Bone.reserveIds(doc.bones.map((b) => b.id));
+        Rect.reserveIds(doc.parts.map((p) => p.id));
 
         const createdPartIds = partPairs.map((p) => p.obj.id);
 

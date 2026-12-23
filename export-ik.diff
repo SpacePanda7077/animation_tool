@@ -1,0 +1,108 @@
+diff --git a/src/game/game-components/preview.ts b/src/game/game-components/preview.ts
+index d27487f..0a99734 100644
+--- a/src/game/game-components/preview.ts
++++ b/src/game/game-components/preview.ts
+@@ -2,7 +2,8 @@
+  * The scene as pose mode shows it, worked out without touching the real objects, so the split view can show
+  * the pose while you keep editing in setup. Same maths as Bone.layout and Mesh's skinning.
+  */
+-import { bindToCurve, followCurve } from "../../export/runtime";
++import { bindToCurve, followCurve, solveChain } from "../../export/runtime";
++import { IKConstraint, solve2BoneIK } from "./ik";
+ import { isDefaultLook, lookColor, type Look } from "./look";
+ import type { Obj } from "../../store/object-store";
+ import { Bone } from "./objects/objetcs/Bone";
+@@ -92,6 +93,84 @@ export function skeleton(
+     return result;
+ }
+ 
++/**
++ * Wrap `pose` so the IK limbs reach for their targets, like pose mode does live. IK rotations are never keyed (the
++ * animation only keys the target and pole bones), so without this a hand / foot / tail driven by IK would just sit
++ * in its setup shape in every rendered frame.
++ */
++export function withIK(
++    bones: Bone[],
++    pose: ((b: Bone) => PosedValues) | null,
++): ((b: Bone) => PosedValues) | null {
++    if (!pose) return pose;
++    const live = IKConstraint.all.filter(
++        (c) =>
++            c.enabled &&
++            c.chain.every((b) => b.alive) &&
++            c.targetBone.alive &&
++            c.poleBone.alive,
++    );
++    if (!live.length) return pose;
++    const solved = new Map<Bone, PosedValues>();
++    const read = (b: Bone) => solved.get(b) ?? pose(b);
++    for (const c of live) {
++        const sk = skeleton(bones, read);
++        const a = c.boneA;
++        const parent = a.parent ? sk.get(a.parent) : undefined;
++        const target = sk.get(c.targetBone);
++        const pole = sk.get(c.poleBone);
++        if (!target || !pole) continue;
++        // where the chain starts: the parent's tip (connected) / its offset pivot, or the bone's own place
++        let root: P;
++        if (parent) {
++            root = a.connected
++                ? { x: parent.tipX, y: parent.tipY }
++                : out(parent, { x: a.offX, y: a.offY });
++        } else {
++            const d = read(a);
++            root = { x: a.baseX + d.x, y: a.baseY + d.y };
++        }
++        const parentRot = parent ? parent.rot : 0;
++        if (c.mid.length) {
++            const chain = c.chain;
++            const start: number[] = [];
++            let prev = parentRot;
++            for (const b of chain) {
++                prev += b.rel;
++                start.push(prev);
++            }
++            const angles = solveChain(
++                root.x,
++                root.y,
++                chain.map((b) => b.length),
++                start,
++                target.x,
++                target.y,
++            );
++            let before = parentRot;
++            chain.forEach((b, i) => {
++                solved.set(b, { rot: angles[i] - before - b.rel, x: 0, y: 0 });
++                before = angles[i];
++            });
++            continue;
++        }
++        const r = solve2BoneIK(
++            root.x,
++            root.y,
++            a.length,
++            c.boneB.length,
++            target.x,
++            target.y,
++            pole.x,
++            pole.y,
++        );
++        if (!r) continue;
++        solved.set(a, { rot: r.angleA - parentRot - a.rel, x: 0, y: 0 });
++        solved.set(c.boneB, { rot: r.angleB - r.angleA - c.boneB.rel, x: 0, y: 0 });
++    }
++    return read;
++}
++
+ /** parts are listed back to front, ready to draw */
+ export function previewScene(
+     objects: Obj[],
+@@ -103,7 +182,7 @@ export function previewScene(
+         (o): o is Bone => o instanceof Bone && o.alive,
+     );
+     const setup = skeleton(bones, null);
+-    const posed = skeleton(bones, pose);
++    const posed = skeleton(bones, withIK(bones, pose));
+     const byId = new Map(bones.map((b) => [b.id, b]));
+     const parts: PreviewPart[] = [];
+ 

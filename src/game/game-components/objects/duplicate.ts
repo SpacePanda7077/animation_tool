@@ -72,7 +72,9 @@ function duplicateBoneTree(builder: ObjectBuilder, root: Bone, taken: Set<string
         nb.poseY = src.poseY;
         if (src.hidden) nb.setVisible(false);
         map.set(src, nb);
-        for (const c of src.children) copyBone(c, nb);
+        // only real children: a stale link must not copy a bone that lives elsewhere
+        for (const c of src.children)
+            if (c.alive && c.parent === src) copyBone(c, nb);
         return nb;
     };
 

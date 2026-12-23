@@ -90,6 +90,14 @@ export class Bone {
     /** the hierarchy changed (Ctrl+K / Ctrl+D) */
     static onStructureChange: (() => void) | null = null;
     private static count = 0;
+
+    /** after a project is loaded: new bones must get ids above every loaded one, or they would share an id with a loaded bone */
+    static reserveIds(ids: Iterable<string>) {
+        for (const id of ids) {
+            const n = Number(/^bone-(\d+)$/.exec(id)?.[1]);
+            if (Number.isFinite(n)) Bone.count = Math.max(Bone.count, n);
+        }
+    }
     /** bones are always drawn in front of everything (they don't take part in layering) */
     static readonly DEPTH = 100000;
 

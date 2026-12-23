@@ -61,6 +61,14 @@ export class Rect implements BoneAttachment {
 
     private static count = 0;
 
+    /** after a project is loaded: new objects must get ids above every loaded one */
+    static reserveIds(ids: Iterable<string>) {
+        for (const id of ids) {
+            const n = Number(/^rect-(\d+)$/.exec(id)?.[1]);
+            if (Number.isFinite(n)) Rect.count = Math.max(Rect.count, n);
+        }
+    }
+
     /** Several rects picked with the box select: outlined, and they move together. A group of one is not a group. */
     static group = new Set<Rect>();
 
